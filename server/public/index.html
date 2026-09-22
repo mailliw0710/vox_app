@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Painel do app de voz</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --card: #fff; --ink: #14181f; --muted: #667085;
+    --line: #e3e6ec; --accent: #1f6feb; --ok: #128a52; --warn: #b54708; --bad: #b42318;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#12151a; --card:#1a1e26; --ink:#e8ebf0; --muted:#9aa4b2; --line:#2a3039; --accent:#4c8dff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  header { padding:18px 24px; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:16px; flex-wrap:wrap; }
+  h1 { font-size:18px; margin:0; font-weight:650; }
+  main { max-width:1080px; margin:0 auto; padding:24px; display:grid; gap:20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:18px 20px; }
+  .card h2 { font-size:15px; margin:0 0 14px; font-weight:650; }
+  label { display:block; font-size:13px; color:var(--muted); margin-bottom:5px; }
+  input, textarea, button { font:inherit; }
+  input, textarea { width:100%; padding:9px 11px; border:1px solid var(--line); border-radius:8px;
+    background:var(--bg); color:var(--ink); }
+  textarea { min-height:92px; resize:vertical; }
+  button { padding:9px 14px; border:0; border-radius:8px; background:var(--accent); color:#fff; cursor:pointer; font-weight:550; }
+  button.ghost { background:transparent; color:var(--accent); border:1px solid var(--line); }
+  button.danger { background:transparent; color:var(--bad); border:1px solid var(--line); }
+  button:disabled { opacity:.5; cursor:default; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th { text-align:left; font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); padding:8px 10px; border-bottom:1px solid var(--line); }
+  td { padding:9px 10px; border-bottom:1px solid var(--line); vertical-align:middle; }
+  .code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:15px; letter-spacing:.06em; font-weight:600; }
+  .tag { display:inline-block; padding:2px 9px; border-radius:99px; font-size:12px; font-weight:600; border:1px solid var(--line); }
+  .tag.ok { color:var(--ok); } .tag.warn { color:var(--warn); } .tag.bad { color:var(--bad); } .tag.mut { color:var(--muted); }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:end; }
+  .row > div { flex:1 1 200px; }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:12px; }
+  .stat { background:var(--bg); border-radius:10px; padding:12px 14px; }
+  .stat b { display:block; font-size:22px; font-weight:650; }
+  .stat span { font-size:12px; color:var(--muted); }
+  .muted { color:var(--muted); font-size:13px; }
+  .hide { display:none; }
+  .scroll { overflow-x:auto; }
+  #toast { position:fixed; bottom:18px; left:50%; transform:translateX(-50%); background:var(--ink); color:var(--bg);
+    padding:10px 18px; border-radius:99px; font-size:14px; opacity:0; transition:opacity .2s; pointer-events:none; }
+  #toast.show { opacity:1; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Painel do app de voz</h1>
+  <span class="muted" id="whoami"></span>
+  <button class="ghost hide" id="logout" style="margin-left:auto">Sair</button>
+</header>
+
+<main>
+  <section class="card" id="loginCard">
+    <h2>Entrar</h2>
+    <div class="row">
+      <div><label for="u">Usuario</label><input id="u" autocomplete="username" /></div>
+      <div><label for="p">Senha</label><input id="p" type="password" autocomplete="current-password" /></div>
+      <div style="flex:0 0 auto"><button id="loginBtn">Entrar</button></div>
+    </div>
+    <p class="muted" id="loginErr"></p>
+  </section>
+
+  <section class="hide" id="panel">
+    <div class="card">
+      <h2>Resumo</h2>
+      <div class="stats" id="overview"></div>
+    </div>
+
+    <div class="card" style="margin-top:20px">
+      <h2>Convites</h2>
+      <p class="muted">Um codigo por pessoa. Cada codigo serve uma vez so e fica amarrado a conta que nasceu dele.
+        Escreva um nome por linha e gere a leva inteira de uma vez.</p>
+      <div class="row">
+        <div>
+          <label for="names">Nomes, um por linha</label>
+          <textarea id="names" placeholder="Maria&#10;Joao&#10;Ana"></textarea>
+        </div>
+        <div style="flex:0 0 auto"><button id="genBtn">Gerar convites</button></div>
+      </div>
+      <div class="scroll"><table id="invites"></table></div>
+    </div>
+
+    <div class="card" style="margin-top:20px">
+      <h2>Pessoas</h2>
+      <div class="scroll"><table id="users"></table></div>
+    </div>
+
+    <div class="card" style="margin-top:20px">
+      <h2>Chamadas</h2>
+      <p class="muted">Historico com o que foi medido em cada chamada. Perda e jitter altos explicam voz picotada.</p>
+      <div class="scroll"><table id="calls"></table></div>
+    </div>
+  </section>
+</main>
+
+<div id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id)
+let token = localStorage.getItem('voz.admin.token') || ''
+
+function toast(msg) {
+  const t = $('toast'); t.textContent = msg; t.classList.add('show')
+  setTimeout(() => t.classList.remove('show'), 1800)
+}
+
+async function api(path, options = {}) {
+  const res = await fetch('/api' + path, {
+    ...options,
+    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token, ...(options.headers || {}) },
+  })
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(body.message || ('Erro ' + res.status))
+  return body
+}
+
+function fmtDate(iso) {
+  if (!iso) return ''
+  return new Date(iso).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
+}
+
+function duration(call) {
+  if (!call.answeredAt || !call.endedAt) return ''
+  const secs = Math.round((new Date(call.endedAt) - new Date(call.answeredAt)) / 1000)
+  const m = Math.floor(secs / 60), s = secs % 60
+  return m + 'min ' + String(s).padStart(2, '0') + 's'
+}
+
+const STATUS_TAG = { disponivel: 'ok', usado: 'mut', revogado: 'bad', expirado: 'warn' }
+
+async function refresh() {
+  const [ov, inv, us, cl] = await Promise.all([
+    api('/admin/overview'), api('/admin/invites'), api('/admin/users'), api('/admin/calls?limit=40'),
+  ])
+
+  $('overview').innerHTML = [
+    ['Pessoas ativas', ov.users.active], ['Online agora', ov.users.online],
+    ['Convites livres', ov.invites.available], ['Convites usados', ov.invites.used],
+    ['Limite do grupo', ov.config.maxGroupParticipants],
+    ['Push', ov.config.pushEnabled ? 'ligado' : 'desligado'],
+    ['TURN', ov.config.turnConfigured ? 'configurado' : 'faltando'],
+  ].map(([label, value]) => '<div class="stat"><b>' + value + '</b><span>' + label + '</span></div>').join('')
+
+  $('invites').innerHTML =
+    '<tr><th>Para</th><th>Codigo</th><th>Situacao</th><th>Criado</th><th>Usado por</th><th></th></tr>' +
+    (inv.invites.length ? inv.invites.map((i) =>
+      '<tr><td>' + (i.label || '<span class="muted">sem nome</span>') + '</td>' +
+      '<td class="code">' + i.code + '</td>' +
+      '<td><span class="tag ' + STATUS_TAG[i.status] + '">' + i.status + '</span></td>' +
+      '<td class="muted">' + fmtDate(i.createdAt) + '</td>' +
+      '<td>' + (i.usedByUsername || '') + '</td>' +
+      '<td style="text-align:right">' +
+        (i.status === 'disponivel'
+          ? '<button class="ghost" data-copy="' + i.code + '">Copiar</button> ' +
+            '<button class="danger" data-revoke="' + i.id + '">Cancelar</button>'
+          : '') +
+      '</td></tr>').join('')
+      : '<tr><td colspan="6" class="muted">Nenhum convite ainda.</td></tr>')
+
+  $('users').innerHTML =
+    '<tr><th>Nome</th><th>Usuario</th><th>Convite</th><th>Aparelhos</th><th>Situacao</th><th></th></tr>' +
+    (us.users.length ? us.users.map((u) =>
+      '<tr><td>' + u.displayName + (u.isAdmin ? ' <span class="tag mut">admin</span>' : '') + '</td>' +
+      '<td class="muted">' + u.username + '</td>' +
+      '<td class="code muted">' + (u.inviteCode || '') + '</td>' +
+      '<td>' + u.deviceCount + '</td>' +
+      '<td>' + (u.disabled ? '<span class="tag bad">desativado</span>'
+                : u.online ? '<span class="tag ok">online</span>' : '<span class="tag mut">offline</span>') + '</td>' +
+      '<td style="text-align:right">' + (u.isAdmin ? '' :
+        '<button class="' + (u.disabled ? 'ghost' : 'danger') + '" data-toggle="' + u.id + '" data-disabled="' + u.disabled + '">' +
+        (u.disabled ? 'Reativar' : 'Desativar') + '</button>') + '</td></tr>').join('')
+      : '<tr><td colspan="6" class="muted">Ninguem cadastrado ainda.</td></tr>')
+
+  $('calls').innerHTML =
+    '<tr><th>Quando</th><th>Tipo</th><th>Quem</th><th>Fim</th><th>Duracao</th><th>Qualidade</th></tr>' +
+    (cl.calls.length ? cl.calls.map((c) => {
+      const who = c.participants.map((p) => p.displayName).join(', ')
+      const q = c.stats
+        ? 'perda ' + c.stats.avgPacketLossPct + '%, jitter ' + c.stats.avgJitterMs + 'ms' + (c.stats.usedRelay ? ', via TURN' : '')
+        : '<span class="muted">sem amostra</span>'
+      return '<tr><td class="muted">' + fmtDate(c.createdAt) + '</td>' +
+        '<td>' + (c.kind === 'group' ? 'grupo' : 'individual') + '</td>' +
+        '<td>' + who + '</td>' +
+        '<td>' + (c.endReason || c.state) + '</td>' +
+        '<td>' + duration(c) + '</td>' +
+        '<td>' + q + '</td></tr>'
+    }).join('') : '<tr><td colspan="6" class="muted">Nenhuma chamada registrada.</td></tr>')
+}
+
+document.addEventListener('click', async (ev) => {
+  const el = ev.target.closest('button')
+  if (!el) return
+  try {
+    if (el.dataset.copy) {
+      await navigator.clipboard.writeText(el.dataset.copy)
+      toast('Codigo copiado')
+    } else if (el.dataset.revoke) {
+      await api('/admin/invites/' + el.dataset.revoke + '/revoke', { method: 'POST' })
+      toast('Convite cancelado'); await refresh()
+    } else if (el.dataset.toggle) {
+      const action = el.dataset.disabled === 'true' ? 'enable' : 'disable'
+      await api('/admin/users/' + el.dataset.toggle + '/' + action, { method: 'POST' })
+      toast(action === 'enable' ? 'Acesso reativado' : 'Acesso desativado'); await refresh()
+    }
+  } catch (err) { toast(err.message) }
+})
+
+$('genBtn').addEventListener('click', async () => {
+  const labels = $('names').value.split('\n').map((s) => s.trim()).filter(Boolean)
+  if (!labels.length) return toast('Escreva pelo menos um nome')
+  try {
+    const { invites } = await api('/admin/invites', { method: 'POST', body: JSON.stringify({ labels }) })
+    $('names').value = ''
+    toast(invites.length + ' convite(s) gerado(s)')
+    await refresh()
+  } catch (err) { toast(err.message) }
+})
+
+$('loginBtn').addEventListener('click', async () => {
+  $('loginErr').textContent = ''
+  try {
+    const res = await fetch('/api/auth/login', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: $('u').value.trim(), password: $('p').value }),
+    })
+    const body = await res.json()
+    if (!res.ok) throw new Error(body.message || 'Falha ao entrar')
+    if (!body.user.isAdmin) throw new Error('Esta conta nao e de administracao.')
+    token = body.token
+    localStorage.setItem('voz.admin.token', token)
+    await start()
+  } catch (err) { $('loginErr').textContent = err.message }
+})
+
+$('logout').addEventListener('click', () => {
+  localStorage.removeItem('voz.admin.token')
+  location.reload()
+})
+
+async function start() {
+  const { user } = await api('/auth/me')
+  $('whoami').textContent = user.displayName
+  $('loginCard').classList.add('hide')
+  $('panel').classList.remove('hide')
+  $('logout').classList.remove('hide')
+  await refresh()
+  setInterval(() => refresh().catch(() => {}), 15000)
+}
+
+if (token) start().catch(() => localStorage.removeItem('voz.admin.token'))
+</script>
+</body>
+</html>

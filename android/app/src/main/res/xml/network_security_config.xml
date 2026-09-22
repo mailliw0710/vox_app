@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Producao roda so em HTTPS. A build de debug sobrescreve este arquivo
+         com uma versao permissiva, em src/debug/res/xml/. -->
+    <base-config cleartextTrafficPermitted="false" />
+</network-security-config>

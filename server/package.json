@@ -1,0 +1,20 @@
+{
+  "name": "voz-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Servidor de sinalizacao, convites e historico de chamadas do app de voz",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js",
+    "test": "node --test test/e2e.test.js",
+    "bootstrap": "node scripts/bootstrap-admin.js"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "ws": "^8.18.3"
+  }
+}

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Voz</string>
+
+    <string name="entrar">Entrar</string>
+    <string name="usuario">Usuario</string>
+    <string name="senha">Senha</string>
+    <string name="nome">Seu nome</string>
+    <string name="codigo_convite">Codigo de convite</string>
+    <string name="criar_conta">Criar minha conta</string>
+    <string name="ja_tenho_conta">Ja tenho conta</string>
+    <string name="primeiro_acesso">Recebi um convite</string>
+
+    <string name="contatos">Contatos</string>
+    <string name="adicionar_contato">Adicionar contato</string>
+    <string name="ligar">Ligar</string>
+    <string name="chamada_em_grupo">Chamada em grupo</string>
+    <string name="atender">Atender</string>
+    <string name="recusar">Recusar</string>
+    <string name="desligar">Desligar</string>
+    <string name="mudo">Mudo</string>
+    <string name="viva_voz">Viva voz</string>
+
+    <string name="chamando">Chamando</string>
+    <string name="tocando">Tocando</string>
+    <string name="conectando">Conectando</string>
+    <string name="em_chamada">Em chamada</string>
+    <string name="chamada_encerrada">Chamada encerrada</string>
+    <string name="sem_conexao">Sem conexao com o servidor</string>
+    <string name="reconectando">Reconectando</string>
+
+    <string name="canal_chamadas">Chamadas</string>
+    <string name="canal_chamadas_desc">Aviso de ligacao recebida e chamada em andamento</string>
+
+    <string name="bateria_titulo">Deixe o app receber ligacao</string>
+    <string name="bateria_texto">Este celular pode fechar o app sozinho para economizar bateria. Quando isso acontece a ligacao nao toca. Libere a excecao para o Voz continuar recebendo chamadas.</string>
+    <string name="bateria_liberar">Liberar</string>
+    <string name="bateria_depois">Agora nao</string>
+
+    <string name="permissao_microfone">Sem acesso ao microfone nao da para falar. Libere nas configuracoes do aparelho.</string>
+</resources>

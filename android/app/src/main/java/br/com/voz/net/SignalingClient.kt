@@ -1,0 +1,302 @@
+package br.com.voz.net
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.util.Log
+import br.com.voz.data.CallDto
+import br.com.voz.data.CallerDto
+import br.com.voz.data.IceServerDto
+import br.com.voz.data.LimitsDto
+import br.com.voz.data.MediaPlanDto
+import br.com.voz.data.Session
+import br.com.voz.data.SignalPayload
+import br.com.voz.data.StatsSample
+import br.com.voz.data.UserDto
+import br.com.voz.data.VozApi
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.serializer
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+
+sealed interface SignalingEvent {
+    data class Hello(
+        val user: UserDto,
+        val iceServers: List<IceServerDto>,
+        val limits: LimitsDto,
+        val activeCalls: List<CallDto>,
+    ) : SignalingEvent
+
+    data class Incoming(val call: CallDto, val from: CallerDto, val mediaPlan: MediaPlanDto) : SignalingEvent
+    data class State(val call: CallDto, val mediaPlan: MediaPlanDto, val iceServers: List<IceServerDto>?) : SignalingEvent
+    data class Signal(val callId: String, val from: Int, val payload: SignalPayload) : SignalingEvent
+    data class IceServers(val servers: List<IceServerDto>) : SignalingEvent
+    data class Failure(val code: String, val message: String, val callId: String?) : SignalingEvent
+}
+
+enum class ConnectionState { OFFLINE, CONNECTING, ONLINE }
+
+/**
+ * Socket de sinalizacao com reconexao propria.
+ *
+ * Em rede movel o socket morre sem aviso o tempo todo: o aparelho troca de
+ * celula, sai do wifi, dorme. Por isso nada aqui assume que estar conectado
+ * agora significa continuar conectado. Ao reconectar mandamos "sync" e o
+ * servidor devolve o estado verdadeiro das chamadas, em vez de confiarmos
+ * no que tinha na memoria do app.
+ */
+class SignalingClient(
+    private val context: Context,
+    private val api: VozApi,
+    private val session: Session,
+    private val scope: CoroutineScope,
+) {
+
+    private val json: Json get() = api.json
+    private var socket: WebSocket? = null
+    private var reconnectJob: Job? = null
+    private var attempt = 0
+    private val wantConnection = AtomicBoolean(false)
+
+    private val _events = MutableSharedFlow<SignalingEvent>(extraBufferCapacity = 64)
+    val events: SharedFlow<SignalingEvent> = _events
+
+    private val _connection = MutableStateFlow(ConnectionState.OFFLINE)
+    val connection: StateFlow<ConnectionState> = _connection
+
+    private val connectivity = context.getSystemService(ConnectivityManager::class.java)
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            // Rede voltou: nao espera o backoff terminar, tenta na hora.
+            if (wantConnection.get() && _connection.value != ConnectionState.ONLINE) {
+                attempt = 0
+                scope.launch { connectNow() }
+            }
+        }
+    }
+
+    fun start() {
+        if (wantConnection.getAndSet(true)) return
+        runCatching {
+            connectivity?.registerNetworkCallback(
+                NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(),
+                networkCallback,
+            )
+        }
+        scope.launch { connectNow() }
+    }
+
+    fun stop() {
+        wantConnection.set(false)
+        reconnectJob?.cancel()
+        runCatching { connectivity?.unregisterNetworkCallback(networkCallback) }
+        socket?.close(1000, "saindo")
+        socket = null
+        _connection.value = ConnectionState.OFFLINE
+    }
+
+    private suspend fun connectNow() {
+        if (!wantConnection.get()) return
+        val token = session.token() ?: return
+        socket?.close(1000, "reconectando")
+        _connection.value = ConnectionState.CONNECTING
+
+        val request = Request.Builder().url(api.webSocketUrl(token)).build()
+        socket = api.httpClient.newWebSocket(request, listener)
+    }
+
+    private fun scheduleReconnect() {
+        if (!wantConnection.get()) return
+        if (reconnectJob?.isActive == true) return
+        reconnectJob = scope.launch {
+            val backoffMs = minOf(30_000L, 1_000L * (1L shl minOf(attempt, 5)))
+            attempt += 1
+            delay(backoffMs)
+            connectNow()
+        }
+    }
+
+    private val listener = object : WebSocketListener() {
+        override fun onOpen(webSocket: WebSocket, response: Response) {
+            attempt = 0
+            _connection.value = ConnectionState.ONLINE
+            send("sync")
+        }
+
+        override fun onMessage(webSocket: WebSocket, text: String) {
+            val root = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
+            dispatch(root)
+        }
+
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            Log.w(TAG, "socket caiu: ${t.message}")
+            _connection.value = ConnectionState.OFFLINE
+            scheduleReconnect()
+        }
+
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            _connection.value = ConnectionState.OFFLINE
+            if (code == 4001) {
+                // token invalido: reconectar em loop so gasta bateria
+                wantConnection.set(false)
+                scope.launch { _events.emit(SignalingEvent.Failure("unauthorized", "Sessao expirada.", null)) }
+                return
+            }
+            scheduleReconnect()
+        }
+    }
+
+    private fun dispatch(root: JsonObject) {
+        val type = root["type"]?.jsonPrimitive?.content ?: return
+        scope.launch {
+            runCatching {
+                when (type) {
+                    "hello" -> _events.emit(
+                        SignalingEvent.Hello(
+                            user = decode(root, "user"),
+                            iceServers = decodeList(root, "iceServers"),
+                            limits = root["limits"]?.let { json.decodeFromJsonElement(LimitsDto.serializer(), it) } ?: LimitsDto(),
+                            activeCalls = decodeList(root, "activeCalls"),
+                        )
+                    )
+
+                    "call.incoming" -> _events.emit(
+                        SignalingEvent.Incoming(
+                            call = decode(root, "call"),
+                            from = decode(root, "from"),
+                            mediaPlan = mediaPlan(root),
+                        )
+                    )
+
+                    "call.state" -> _events.emit(
+                        SignalingEvent.State(
+                            call = decode(root, "call"),
+                            mediaPlan = mediaPlan(root),
+                            iceServers = root["iceServers"]?.let { decodeList(root, "iceServers") },
+                        )
+                    )
+
+                    "signal" -> _events.emit(
+                        SignalingEvent.Signal(
+                            callId = root["callId"]!!.jsonPrimitive.content,
+                            from = root["from"]!!.jsonPrimitive.content.toInt(),
+                            payload = decode(root, "signal"),
+                        )
+                    )
+
+                    "ice.servers" -> _events.emit(SignalingEvent.IceServers(decodeList(root, "iceServers")))
+
+                    // "sync" chega como lista de pares call/mediaPlan: o estado
+                    // verdadeiro depois de uma queda de rede.
+                    "sync" -> root["calls"]?.let { element ->
+                        json.decodeFromJsonElement(ListSerializer(SyncEntry.serializer()), element)
+                            .forEach { _events.emit(SignalingEvent.State(it.call, it.mediaPlan, null)) }
+                    }
+
+                    "error" -> _events.emit(
+                        SignalingEvent.Failure(
+                            code = root["error"]?.jsonPrimitive?.content ?: "erro",
+                            message = root["message"]?.jsonPrimitive?.content ?: "Falha na chamada.",
+                            callId = root["callId"]?.jsonPrimitive?.content,
+                        )
+                    )
+
+                    "pong" -> Unit
+                    else -> Log.d(TAG, "tipo ignorado: $type")
+                }
+            }.onFailure { Log.w(TAG, "falha lendo mensagem $type: ${it.message}") }
+        }
+    }
+
+    @Serializable
+    private data class SyncEntry(val call: CallDto, val mediaPlan: MediaPlanDto = MediaPlanDto())
+
+    // Serializer explicito de proposito: a versao reificada depende de um import
+    // proprio e, sem ele, o compilador resolve para a sobrecarga errada.
+    private inline fun <reified T> decode(root: JsonObject, key: String): T =
+        json.decodeFromJsonElement(serializer<T>(), root[key]!!)
+
+    private inline fun <reified T> decodeList(root: JsonObject, key: String): List<T> =
+        root[key]?.let { json.decodeFromJsonElement(ListSerializer(serializer<T>()), it) } ?: emptyList()
+
+    private fun mediaPlan(root: JsonObject): MediaPlanDto =
+        root["mediaPlan"]?.let { json.decodeFromJsonElement(MediaPlanDto.serializer(), it) } ?: MediaPlanDto()
+
+    // --------------------------------------------------------------- envio
+
+    private fun send(type: String, build: JsonObjectBuilder.() -> Unit = {}) {
+        val payload = buildJsonObject {
+            put("type", type)
+            build()
+        }
+        val ok = socket?.send(payload.toString()) ?: false
+        if (!ok) Log.w(TAG, "mensagem $type nao saiu, socket indisponivel")
+    }
+
+    /** clientEventId torna a acao idempotente: reenvio depois de queda nao duplica nada. */
+    fun startCall(targets: List<Int>, group: Boolean, clientEventId: String = UUID.randomUUID().toString()) =
+        send("call.start") {
+            put("kind", if (group) "group" else "direct")
+            put("clientEventId", clientEventId)
+            putJsonArray("targets") { targets.forEach { add(it) } }
+        }
+
+    fun answer(callId: String, clientEventId: String = UUID.randomUUID().toString()) = send("call.answer") {
+        put("callId", callId)
+        put("clientEventId", clientEventId)
+    }
+
+    fun reject(callId: String, reason: String = "rejected", clientEventId: String = UUID.randomUUID().toString()) =
+        send("call.reject") {
+            put("callId", callId)
+            put("reason", reason)
+            put("clientEventId", clientEventId)
+        }
+
+    fun hangup(callId: String, clientEventId: String = UUID.randomUUID().toString()) = send("call.hangup") {
+        put("callId", callId)
+        put("clientEventId", clientEventId)
+    }
+
+    fun sendSignal(callId: String, to: Int, payload: SignalPayload) = send("signal") {
+        put("callId", callId)
+        put("to", to)
+        put("signal", json.encodeToJsonElement(SignalPayload.serializer(), payload))
+    }
+
+    fun sendStats(callId: String, sample: StatsSample) = send("stats") {
+        put("callId", callId)
+        put("sample", json.encodeToJsonElement(StatsSample.serializer(), sample))
+    }
+
+    fun requestSync() = send("sync")
+
+    private companion object {
+        const val TAG = "VozSignaling"
+    }
+}

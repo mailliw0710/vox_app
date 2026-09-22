@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- So na build de debug: permite HTTP para o emulador (10.0.2.2) e para
+         o IP do PC na rede local durante os testes em aparelho de verdade.
+         A build de release usa o arquivo de src/main, que exige HTTPS. -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
