@@ -12,6 +12,8 @@ import br.com.voz.data.VozApi
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.Dispatchers
@@ -27,11 +29,20 @@ class VozApp : Application() {
     lateinit var callManager: CallManager
         private set
 
+    private val _authNotice = MutableStateFlow<String?>(null)
+
+    /** Recado para a tela de entrada, como "sua sessao expirou". */
+    val authNotice: StateFlow<String?> = _authNotice
+
     override fun onCreate() {
         super.onCreate()
         session = Session(this)
         api = VozApi(session)
         callManager = CallManager(this, scope, api, session)
+
+        val expired = { signOut(notice = "Sua sessao expirou. Entre de novo.") }
+        api.onUnauthorized = expired
+        callManager.onUnauthorized = expired
 
         CallForegroundService.ensureChannel(this)
         TelecomBridge.ensureAccount(this)
@@ -49,6 +60,17 @@ class VozApp : Application() {
                 refreshPushToken()
             }
         }
+    }
+
+    /** Unica porta de saida: para o socket antes de apagar a sessao. */
+    fun signOut(notice: String? = null) {
+        _authNotice.value = notice
+        callManager.end()
+        scope.launch { api.logout() }
+    }
+
+    fun clearAuthNotice() {
+        _authNotice.value = null
     }
 
     fun devicePayload(pushToken: String?) = DevicePayload(

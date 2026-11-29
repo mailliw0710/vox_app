@@ -46,6 +46,10 @@ class CallEngine(
     private var iceServers: List<PeerConnection.IceServer> = emptyList()
     private var statsJob: Job? = null
 
+    // Sinal que chega antes de a pessoa atender. Responder sem a faixa local
+    // deixava a chamada so de ida: o outro ouvia nada deste lado.
+    private val earlySignals = mutableListOf<Pair<Int, SignalPayload>>()
+
     var micEnabled: Boolean = true
         set(value) {
             field = value
@@ -73,6 +77,9 @@ class CallEngine(
         audioSource = source
         localTrack = factory.createAudioTrack(LOCAL_TRACK_ID, source).apply { setEnabled(micEnabled) }
         startStatsLoop()
+        val queued = earlySignals.toList()
+        earlySignals.clear()
+        queued.forEach { (peerId, payload) -> handleRemoteSignal(peerId, payload) }
     }
 
     /**
@@ -169,6 +176,10 @@ class CallEngine(
     }
 
     fun handleRemoteSignal(peerId: Int, payload: SignalPayload) {
+        if (localTrack == null) {
+            earlySignals += peerId to payload
+            return
+        }
         val session = peers.getOrPut(peerId) { createPeer(peerId) }
         when (payload.kind) {
             "offer" -> {
@@ -282,6 +293,7 @@ class CallEngine(
     }
 
     fun stop() {
+        earlySignals.clear()
         statsJob?.cancel()
         statsJob = null
         peers.keys.toList().forEach { closePeer(it) }

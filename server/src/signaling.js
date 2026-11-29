@@ -3,12 +3,18 @@ import { config } from './config.js'
 import { userFromToken } from './middleware.js'
 import { AppError, toPublicUser } from './repo.js'
 import { iceServersFor } from './ice.js'
+import { closeRoom, groupLimit, livekitJoinToken, removeFromRoom, roomMembers, usesSfu } from './livekit.js'
 import { pushCallCancelled, pushIncomingCall } from './push.js'
 import {
   activeCallIdsFor,
+  activeRoomCalls,
   answerCall,
+  dropAbsent,
+  joinRoom,
+  setMuted,
   callSnapshot,
   expireRingingCalls,
+  expireRingingParticipants,
   leaveCall,
   recordStats,
   rejectCall,
@@ -19,20 +25,69 @@ import {
 // app reaberto antes do TCP morrer). Guardamos todos e falamos com todos.
 const sockets = new Map()
 
+// Inclui quem acabou de cair e ainda esta no tempo de espera para reconectar.
 export function onlineUserIds() {
-  return [...sockets.keys()]
+  return [...new Set([...sockets.keys(), ...offlineTimers.keys()])]
 }
 
 function track(userId, ws) {
-  if (!sockets.has(userId)) sockets.set(userId, new Set())
+  const cameOnline = !sockets.has(userId)
+  if (cameOnline) sockets.set(userId, new Set())
   sockets.get(userId).add(ws)
+  if (cameOnline) broadcastPresence(userId, true)
 }
 
 function untrack(userId, ws) {
   const set = sockets.get(userId)
   if (!set) return
   set.delete(ws)
-  if (!set.size) sockets.delete(userId)
+  if (!set.size) {
+    sockets.delete(userId)
+    broadcastPresence(userId, false)
+  }
+}
+
+// Presenca: quem esta com o app conectado. Vai para todo mundo online, que
+// mostra a bolinha verde na lista. Em rede movel o socket cai e volta o tempo
+// todo, entao o aviso de "saiu" espera um pouco antes de sair: se a pessoa
+// reconectar nesse meio tempo, ninguem ve a bolinha piscar.
+const offlineTimers = new Map()
+
+function broadcastPresence(userId, online) {
+  clearTimeout(offlineTimers.get(userId))
+  offlineTimers.delete(userId)
+  const announce = () => {
+    offlineTimers.delete(userId)
+    for (const set of sockets.values()) {
+      for (const ws of set) send(ws, 'presence', { userId, online })
+    }
+  }
+  if (online) announce()
+  else offlineTimers.set(userId, setTimeout(announce, config.presenceGraceMs))
+}
+
+// Tira a pessoa de tudo na hora: sai das chamadas ao vivo (os outros recebem
+// o estado novo) e os sockets fecham como sessao invalida. Usado ao desativar
+// e ao excluir a conta.
+export function evictUser(userId) {
+  let touchedRooms = false
+  for (const callId of activeCallIdsFor(userId)) {
+    try {
+      const before = callSnapshot(callId)
+      const snapshot = leaveCall({ callId, userId, reason: 'removed' })
+      broadcastCall(snapshot)
+      notifyCancelled(before, snapshot)
+      syncRoom(snapshot, userId)
+      if (snapshot?.kind === 'room') touchedRooms = true
+    } catch (err) {
+      console.error('[admin] tirar da chamada:', err.message)
+    }
+  }
+  for (const ws of sockets.get(userId) ?? []) {
+    send(ws, 'error', { error: 'unauthorized', message: 'Acesso encerrado.' })
+    ws.close(4001, 'unauthorized')
+  }
+  if (touchedRooms) notifyGroupsChanged()
 }
 
 function send(ws, type, payload = {}) {
@@ -49,6 +104,26 @@ function sendToUser(userId, type, payload = {}) {
   return delivered
 }
 
+// Lista de grupos mudou (criado, apagado, alguem entrou ou saiu). O app
+// recarrega pela API; aqui so vai o aviso, para todo mundo que esta online.
+export function notifyGroupsChanged() {
+  for (const set of sockets.values()) {
+    for (const ws of set) send(ws, 'groups.changed')
+  }
+}
+
+// Lista de contatos ou de pedidos mudou para estas pessoas: o app recarrega.
+export function notifyContactsChanged(userIds) {
+  for (const id of new Set(userIds)) sendToUser(id, 'contacts.changed')
+}
+
+// Usado quando a chamada termina fora do socket, como ao apagar o grupo.
+export function announceCallEnded(snapshot, reason) {
+  if (!snapshot) return
+  broadcastCall(snapshot, { reason })
+  if (usesSfu(snapshot)) closeRoom(snapshot.id)
+}
+
 function broadcastCall(snapshot, extra = {}) {
   if (!snapshot) return
   for (const p of snapshot.participants) {
@@ -56,12 +131,17 @@ function broadcastCall(snapshot, extra = {}) {
   }
 }
 
-// Camada de midia atras de uma interface. Hoje o modo mesh: cada participante
-// negocia direto com cada outro, o que aguenta ate o limite configurado.
-// Trocar por um SFU e implementar outro ramo aqui, sem tocar no resto.
+// Camada de midia atras de uma interface. Ligacao individual e grupo pequeno
+// ficam em malha: cada participante negocia direto com cada outro. Grupo
+// grande vai para o SFU, e so quem ja atendeu recebe o token da sala.
 function mediaPlanFor(snapshot, userId) {
-  if (config.mediaMode === 'sfu') {
-    return { mode: 'sfu', room: snapshot.id, note: 'adaptador de SFU ainda nao ligado' }
+  if (usesSfu(snapshot)) {
+    const me = snapshot.participants.find((p) => p.userId === userId)
+    const plan = { mode: 'sfu', room: snapshot.id, url: config.livekitUrl }
+    if (me?.state === 'joined' && snapshot.state !== 'ended') {
+      plan.token = livekitJoinToken({ room: snapshot.id, identity: userId, name: me.displayName })
+    }
+    return plan
   }
   const peers = snapshot.participants
     .filter((p) => p.userId !== userId && ['ringing', 'joined'].includes(p.state))
@@ -84,7 +164,12 @@ async function fanOutRinging(snapshot, initiator) {
     if (p.state !== 'ringing') continue
     const live = sendToUser(p.userId, 'call.incoming', {
       call: snapshot,
-      from: { id: initiator.id, displayName: initiator.display_name, username: initiator.username },
+      from: {
+        id: initiator.id,
+        displayName: initiator.display_name,
+        username: initiator.username,
+        avatarVersion: initiator.avatar_version ?? null,
+      },
       mediaPlan: mediaPlanFor(snapshot, p.userId),
     })
     // Sem socket vivo o unico caminho ate o aparelho e o push de prioridade alta.
@@ -97,6 +182,14 @@ async function fanOutRinging(snapshot, initiator) {
     }).catch((err) => console.error('[push] falhou:', err.message))
     if (!live) console.log(`[call ${snapshot.id}] ${p.username} offline, so push`)
   }
+}
+
+// Sala do SFU acompanha o estado da chamada: quem saiu e removido, e a sala
+// fecha quando a chamada termina.
+function syncRoom(snapshot, userId) {
+  if (!usesSfu(snapshot)) return
+  if (snapshot.state === 'ended') closeRoom(snapshot.id)
+  else removeFromRoom(snapshot.id, userId)
 }
 
 function notifyCancelled(before, after) {
@@ -141,6 +234,7 @@ const HANDLERS = {
     })
     broadcastCall(snapshot)
     notifyCancelled(before, snapshot)
+    syncRoom(snapshot, ctx.user.id)
   },
 
   'call.hangup': (ctx, msg) => {
@@ -148,6 +242,27 @@ const HANDLERS = {
     const snapshot = leaveCall({ callId: msg.callId, userId: ctx.user.id, clientEventId: msg.clientEventId ?? null })
     broadcastCall(snapshot)
     notifyCancelled(before, snapshot)
+    syncRoom(snapshot, ctx.user.id)
+    if (snapshot?.kind === 'room') notifyGroupsChanged()
+  },
+
+  // Mudo e so aviso: o audio ja foi cortado no proprio celular. Aqui a
+  // chamada inteira fica sabendo, para mostrar o icone ao lado da pessoa.
+  'call.mute': (ctx, msg) => {
+    const snapshot = setMuted({ callId: msg.callId, userId: ctx.user.id, muted: Boolean(msg.muted) })
+    if (snapshot.state !== 'ended') broadcastCall(snapshot)
+  },
+
+  // Entrar na sala de um grupo. Nao toca para ninguem: quem ja esta dentro
+  // recebe o call.state novo, e a lista de grupos atualiza para todos.
+  'group.join': (ctx, msg) => {
+    const snapshot = joinRoom({
+      groupId: Number(msg.groupId),
+      userId: ctx.user.id,
+      clientEventId: msg.clientEventId ?? null,
+    })
+    broadcastCall(snapshot)
+    notifyGroupsChanged()
   },
 
   // Repasse puro de SDP e ICE. O servidor nao le nem guarda o conteudo,
@@ -184,6 +299,22 @@ const HANDLERS = {
   },
 }
 
+// Confere as salas abertas contra quem o LiveKit diz que esta conectado.
+export async function reconcileRooms(graceSeconds = config.roomPresenceGraceSeconds) {
+  let changed = false
+  for (const callId of activeRoomCalls()) {
+    const present = await roomMembers(callId)
+    if (present === null) continue
+    const result = dropAbsent(callId, present, graceSeconds)
+    if (!result) continue
+    changed = true
+    broadcastCall(result.snapshot)
+    if (result.snapshot.state === 'ended') closeRoom(callId)
+    else for (const userId of result.removed) removeFromRoom(callId, userId)
+  }
+  if (changed) notifyGroupsChanged()
+}
+
 export function initSignaling(server) {
   const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 256 * 1024 })
 
@@ -204,7 +335,8 @@ export function initSignaling(server) {
     send(ws, 'hello', {
       user: toPublicUser(user),
       iceServers: iceServersFor(user.id),
-      limits: { maxGroupParticipants: config.maxGroupParticipants, ringTimeoutSeconds: config.ringTimeoutSeconds },
+      limits: { maxGroupParticipants: groupLimit(), ringTimeoutSeconds: config.ringTimeoutSeconds },
+      online: onlineUserIds(),
       activeCalls: activeCallIdsFor(user.id).map(callSnapshot).filter(Boolean),
     })
 
@@ -266,18 +398,30 @@ export function initSignaling(server) {
     try {
       for (const snapshot of expireRingingCalls()) {
         broadcastCall(snapshot, { reason: 'timeout' })
+        if (usesSfu(snapshot)) closeRoom(snapshot.id)
         for (const p of snapshot.participants) {
           if (p.state === 'missed') pushCallCancelled(p.userId, { callId: snapshot.id }).catch(() => {})
         }
+      }
+      // Convite preso tocando numa chamada que os outros ja atenderam.
+      for (const { snapshot, missed } of expireRingingParticipants()) {
+        broadcastCall(snapshot)
+        for (const userId of missed) pushCallCancelled(userId, { callId: snapshot.id }).catch(() => {})
+        if (snapshot.state === 'ended' && usesSfu(snapshot)) closeRoom(snapshot.id)
       }
     } catch (err) {
       console.error('[sweeper] falhou:', err.message)
     }
   }, 5_000)
 
+  const presence = setInterval(() => {
+    reconcileRooms().catch((err) => console.error('[salas] conferencia falhou:', err.message))
+  }, config.roomPresenceIntervalMs)
+
   wss.on('close', () => {
     clearInterval(heartbeat)
     clearInterval(sweeper)
+    clearInterval(presence)
   })
 
   return wss

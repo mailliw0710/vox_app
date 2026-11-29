@@ -17,6 +17,11 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // O LiveKit depende de um fork do audioswitch que so existe no JitPack.
+        // O filtro impede que qualquer outra dependencia seja buscada ali.
+        maven("https://jitpack.io") {
+            content { includeGroup("com.github.davidliu") }
+        }
     }
 }
 

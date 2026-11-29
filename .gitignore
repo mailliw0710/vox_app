@@ -6,12 +6,27 @@ captures/
 local.properties
 *.iml
 .cxx/
+.externalNativeBuild/
+*.hprof
+
+# Paparazzi: a comparacao que falha escreve aqui. As imagens de referencia
+# ficam em app/src/test/snapshots e sao versionadas.
+android/app/out/
 
 # Signing / secrets
 *.jks
 *.keystore
 keystore.properties
+senha.txt
+voz-keys/
 google-services.json
+# Conta de servico do Firebase (push pelo servidor): nunca no repositorio.
+fcm*.json
+*service-account*.json
+
+# Operacao do servidor: IP, acesso SSH e onde cada segredo mora no VPS.
+# O repositorio e publico; este arquivo fica so na maquina de quem opera.
+DEPLOY.md
 
 # Build outputs
 *.apk
@@ -50,7 +65,8 @@ tmp/
 temp/
 *.tmp
 
-# ---------- IDE / OS ----------
+# ---------- IDE / OS / ferramentas ----------
+.claude/
 .idea/
 .vscode/
 *.swp

@@ -7,6 +7,8 @@ export function userFromToken(token) {
   if (!payload) return null
   const user = findUserById(payload.sub)
   if (!user || user.disabled_at) return null
+  // Senha trocada ou redefinida sobe a versao e derruba o que foi emitido antes.
+  if ((payload.ver ?? 0) !== (user.token_version ?? 0)) return null
   return user
 }
 
@@ -29,6 +31,9 @@ export function requireAdmin(req, _res, next) {
 export function errorHandler(err, _req, res, _next) {
   if (err instanceof AppError) {
     return res.status(err.status).json({ error: err.code, message: err.message })
+  }
+  if (err?.type === 'entity.too.large') {
+    return res.status(413).json({ error: 'payload_too_large', message: 'O envio passou do tamanho maximo.' })
   }
   console.error('[http] erro nao tratado:', err)
   return res.status(500).json({ error: 'internal_error', message: 'Erro interno.' })

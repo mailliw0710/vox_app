@@ -10,7 +10,18 @@ data class UserDto(
     val displayName: String,
     val isAdmin: Boolean = false,
     val disabled: Boolean = false,
+    val mustChangePassword: Boolean = false,
+    val avatarVersion: Long? = null,
 )
+
+@Serializable
+data class UserResponse(val user: UserDto)
+
+@Serializable
+data class ForgotRequest(val username: String)
+
+@Serializable
+data class ChangePasswordRequest(val currentPassword: String, val newPassword: String)
 
 @Serializable
 data class AuthResponse(val token: String, val user: UserDto)
@@ -45,6 +56,8 @@ data class ContactDto(
     val username: String,
     val displayName: String,
     val disabled: Boolean = false,
+    val avatarVersion: Long? = null,
+    val online: Boolean = false,
 )
 
 @Serializable
@@ -52,6 +65,30 @@ data class ContactsResponse(val contacts: List<ContactDto>)
 
 @Serializable
 data class AddContactRequest(val username: String, val alias: String? = null)
+
+/** Resposta de adicionar: "pending" (pedido enviado) ou "accepted" (ja viraram contato). */
+@Serializable
+data class AddContactResponse(val status: String, val user: UserDto)
+
+@Serializable
+data class RequestUserDto(
+    val id: Int,
+    val username: String,
+    val displayName: String,
+    val avatarVersion: Long? = null,
+)
+
+@Serializable
+data class BlockedResponse(val blocked: List<RequestUserDto> = emptyList())
+
+@Serializable
+data class ContactRequestDto(val id: Int, val createdAt: String, val user: RequestUserDto)
+
+@Serializable
+data class ContactRequestsResponse(
+    val incoming: List<ContactRequestDto> = emptyList(),
+    val outgoing: List<ContactRequestDto> = emptyList(),
+)
 
 @Serializable
 data class ApiError(val error: String, val message: String)
@@ -69,6 +106,8 @@ data class ParticipantDto(
     val username: String,
     val displayName: String,
     val state: String,
+    val avatarVersion: Long? = null,
+    val muted: Boolean = false,
     val joinedAt: String? = null,
     val leftAt: String? = null,
 )
@@ -84,10 +123,42 @@ data class CallDto(
     val answeredAt: String? = null,
     val endedAt: String? = null,
     val endReason: String? = null,
+    val groupId: Int? = null,
     val participants: List<ParticipantDto> = emptyList(),
 ) {
-    val isGroup: Boolean get() = kind == "group"
+    /** Sala de grupo ("room") e chamada em grupo aparecem igual na tela. */
+    val isGroup: Boolean get() = kind == "group" || kind == "room"
+    val isRoom: Boolean get() = kind == "room"
 }
+
+@Serializable
+data class GroupMemberDto(val userId: Int, val displayName: String, val avatarVersion: Long? = null)
+
+@Serializable
+data class GroupLiveDto(
+    val callId: String,
+    val count: Int,
+    val participants: List<GroupMemberDto> = emptyList(),
+)
+
+@Serializable
+data class GroupCreatorDto(val id: Int, val displayName: String)
+
+@Serializable
+data class GroupDto(
+    val id: Int,
+    val name: String,
+    val createdAt: String,
+    val createdBy: GroupCreatorDto? = null,
+    val canDelete: Boolean = false,
+    val live: GroupLiveDto? = null,
+)
+
+@Serializable
+data class GroupsResponse(val groups: List<GroupDto>)
+
+@Serializable
+data class CreateGroupRequest(val name: String)
 
 @Serializable
 data class CallsResponse(val calls: List<CallDto>)
@@ -104,10 +175,14 @@ data class PeerPlanDto(
 data class MediaPlanDto(
     val mode: String = "mesh",
     val peers: List<PeerPlanDto> = emptyList(),
+    // Modo "sfu": sala do LiveKit. O token so vem para quem ja atendeu.
+    val url: String? = null,
+    val token: String? = null,
+    val room: String? = null,
 )
 
 @Serializable
-data class CallerDto(val id: Int, val displayName: String, val username: String)
+data class CallerDto(val id: Int, val displayName: String, val username: String, val avatarVersion: Long? = null)
 
 @Serializable
 data class LimitsDto(

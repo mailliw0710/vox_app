@@ -10,6 +10,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,6 +24,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -32,6 +34,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import br.com.voz.R
 import br.com.voz.VozApp
 import br.com.voz.call.CallPhase
+import br.com.voz.ui.theme.VozTheme
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -43,13 +46,21 @@ class MainActivity : ComponentActivity() {
     ) { /* o resultado e tratado na hora de ligar, nao aqui */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Desenha atras das barras do sistema; cada tela cuida do proprio recuo.
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         requestCallPermissions()
 
         setContent {
-            MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
+            VozTheme(api = app.api) {
+                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     val token by app.session.tokenFlow.collectAsState(initial = null)
+                    val mustChangePassword by app.session.mustChangePasswordFlow.collectAsState(initial = false)
+                    val authNotice by app.authNotice.collectAsStateWithLifecycle()
+                    // Lido antes de mostrar a entrada, para ela ja abrir no modo certo.
+                    val lastUsername by produceState<String?>(initialValue = null, token) {
+                        value = app.session.lastUsername()
+                    }
                     val callState by app.callManager.state.collectAsStateWithLifecycle()
 
                     // Chamada ativa tem prioridade sobre qualquer tela.
@@ -64,11 +75,16 @@ class MainActivity : ComponentActivity() {
                             AuthScreen(
                                 api = app.api,
                                 devicePayload = { app.devicePayload(null) },
+                                notice = authNotice,
+                                lastUsername = lastUsername,
+                                onNoticeShown = app::clearAuthNotice,
                                 onAuthenticated = {
                                     app.callManager.begin()
                                     app.refreshPushToken()
                                 },
                             )
+                        } else if (mustChangePassword) {
+                            ForcedPasswordChangeScreen(app = app)
                         } else {
                             HomeScreen(app = app)
                             BatteryExemptionPrompt(app)

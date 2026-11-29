@@ -45,8 +45,24 @@ export const config = {
   ephemeralSecret,
   accessTokenTtlSeconds: num('ACCESS_TOKEN_TTL_DAYS', 30) * 86400,
   maxGroupParticipants: num('MAX_GROUP_PARTICIPANTS', 4),
+  // Grupo ate este tamanho fica em malha, direto entre os celulares.
+  meshMaxParticipants: num('MESH_MAX_PARTICIPANTS', 4),
   mediaMode: process.env.MEDIA_MODE || 'mesh',
+  // LiveKit: URL que o app usa, e a URL interna que o servidor usa para administrar salas.
+  livekitUrl: process.env.LIVEKIT_URL || '',
+  livekitApiUrl: (process.env.LIVEKIT_API_URL || 'http://127.0.0.1:7880').replace(/\/$/, ''),
+  livekitApiKey: process.env.LIVEKIT_API_KEY || '',
+  livekitApiSecret: process.env.LIVEKIT_API_SECRET || '',
+  livekitTokenTtlSeconds: num('LIVEKIT_TOKEN_TTL_SECONDS', 600),
+  // De quanto em quanto tempo as salas de grupo sao conferidas contra o LiveKit,
+  // e quanto tempo quem acabou de entrar tem para conectar antes de contar como ausente.
+  roomPresenceIntervalMs: num('ROOM_PRESENCE_INTERVAL_SECONDS', 30) * 1000,
+  roomPresenceGraceSeconds: num('ROOM_PRESENCE_GRACE_SECONDS', 45),
+  // Quanto tempo a pessoa fica "online" depois que o socket cai, esperando reconectar.
+  presenceGraceMs: num('PRESENCE_GRACE_SECONDS', 8) * 1000,
   ringTimeoutSeconds: num('RING_TIMEOUT_SECONDS', 45),
+  signupRateLimit: num('SIGNUP_RATE_LIMIT', 10),
+  loginRateLimit: num('LOGIN_RATE_LIMIT', 20),
   stunUrls: list('STUN_URLS', ['stun:stun.l.google.com:19302']),
   turnUrls: list('TURN_URLS'),
   turnSecret: process.env.TURN_SECRET || '',
@@ -63,6 +79,9 @@ export function configWarnings() {
     warnings.push('TURN_URLS vazio. Chamadas entre redes moveis diferentes vao falhar em parte dos casos.')
   } else if (!config.turnSecret) {
     warnings.push('TURN_URLS definido sem TURN_SECRET. Sem o segredo nao da para emitir credencial temporaria.')
+  }
+  if (config.mediaMode === 'sfu' && !(config.livekitUrl && config.livekitApiKey && config.livekitApiSecret)) {
+    warnings.push('MEDIA_MODE=sfu sem LIVEKIT_URL, LIVEKIT_API_KEY e LIVEKIT_API_SECRET. Grupo fica em malha.')
   }
   if (!config.fcmServiceAccount) {
     warnings.push('FCM_SERVICE_ACCOUNT vazio. Push desligado, o celular so recebe chamada com o app vivo em memoria.')

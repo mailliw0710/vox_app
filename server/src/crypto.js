@@ -61,6 +61,12 @@ export function generateInviteCode() {
   return `${block()}-${block()}`
 }
 
+// Senha provisoria que a administracao dita para a pessoa. Mesmo alfabeto do
+// convite, para ninguem errar ao digitar. A pessoa troca no primeiro acesso.
+export function generateTempPassword() {
+  return generateInviteCode()
+}
+
 export function normalizeInviteCode(code) {
   if (typeof code !== 'string') return ''
   const clean = code.toUpperCase().replace(/[^0-9A-Z]/g, '')

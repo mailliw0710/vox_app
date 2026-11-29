@@ -108,7 +108,74 @@ CREATE TABLE IF NOT EXISTS call_stats (
   relayed         INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_stats_call ON call_stats(call_id);
+
+-- Nao tem e-mail no cadastro, entao "esqueci a senha" vira um pedido que a
+-- administracao atende no painel, gerando uma senha provisoria.
+CREATE TABLE IF NOT EXISTS password_resets (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  requested_at TEXT NOT NULL,
+  resolved_at  TEXT,
+  resolved_by  INTEGER REFERENCES users(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS idx_resets_pending ON password_resets(resolved_at);
+
+-- Grupo e uma sala de voz aberta: todo mundo ve, qualquer um entra, e a
+-- chamada da sala fica em calls com kind = 'room' e group_id apontando aqui.
+-- So quem criou ou a administracao apaga.
+CREATE TABLE IF NOT EXISTS groups (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  name       TEXT NOT NULL COLLATE NOCASE UNIQUE,
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL
+);
+
+-- Pedido de contato, como pedido de amizade: so vira contato (dos dois lados)
+-- quando quem recebeu aceita. Recusar ou cancelar apaga o pedido.
+CREATE TABLE IF NOT EXISTS contact_requests (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  from_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  to_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  UNIQUE (from_id, to_id)
+);
+CREATE INDEX IF NOT EXISTS idx_requests_to ON contact_requests(to_id);
+
+-- Bloqueio: quem bloqueou nao recebe mais pedido nem ligacao de quem foi
+-- bloqueado. Bloquear desfaz o contato e apaga pedidos pendentes entre os dois.
+CREATE TABLE IF NOT EXISTS blocks (
+  blocker_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  blocked_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (blocker_id, blocked_id)
+);
+
+-- Foto de perfil pequena, ja recortada pelo app. Fica no proprio banco para o
+-- servico continuar escrevendo so em /var/lib/voz.
+CREATE TABLE IF NOT EXISTS avatars (
+  user_id    INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  mime       TEXT NOT NULL,
+  data       BLOB NOT NULL,
+  updated_at TEXT NOT NULL
+);
 `
+
+// CREATE TABLE IF NOT EXISTS nao mexe em tabela que ja existe, entao coluna
+// nova em banco de producao entra por aqui.
+const COLUMNS = [
+  ['users', 'must_change_password', 'INTEGER NOT NULL DEFAULT 0'],
+  ['users', 'token_version', 'INTEGER NOT NULL DEFAULT 0'],
+  ['users', 'avatar_version', 'INTEGER'],
+  ['calls', 'group_id', 'INTEGER'],
+  ['call_participants', 'muted', 'INTEGER NOT NULL DEFAULT 0'],
+]
+
+function migrate(handle) {
+  for (const [table, column, type] of COLUMNS) {
+    const exists = handle.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column)
+    if (!exists) handle.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`)
+  }
+}
 
 function open(dbPath) {
   if (dbPath !== ':memory:') {
@@ -116,6 +183,7 @@ function open(dbPath) {
   }
   const handle = new DatabaseSync(dbPath)
   handle.exec(SCHEMA)
+  migrate(handle)
   return handle
 }
 

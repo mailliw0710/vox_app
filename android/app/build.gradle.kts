@@ -3,6 +3,7 @@ plugins {
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.paparazzi)
 }
 
 // O plugin do Google so entra se o google-services.json existir. Assim quem
@@ -25,8 +26,10 @@ android {
         applicationId = "br.com.voz"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        // Versao fica em gradle.properties. Suba voz.versionCode antes de gerar o
+        // APK que vai no link: sem isso o Android nao trata como atualizacao.
+        versionCode = providers.gradleProperty("voz.versionCode").getOrElse("1").toInt()
+        versionName = providers.gradleProperty("voz.versionName").getOrElse("0.1.0")
         buildConfigField("boolean", "PUSH_ENABLED", hasFirebaseConfig.toString())
     }
 
@@ -86,6 +89,18 @@ android {
         buildConfig = true
     }
 
+    // O APK sai com a versao no nome: voz-0.4.1.apk. A build de teste leva
+    // -debug no fim, para nunca ser confundida com a que vai no link. No
+    // servidor ele continua publicado como voz.apk, o link fixo das pessoas.
+    applicationVariants.all {
+        val variant = this
+        val suffix = if (variant.buildType.name == "release") "" else "-${variant.buildType.name}"
+        outputs.all {
+            (this as com.android.build.gradle.internal.api.BaseVariantOutputImpl).outputFileName =
+                "voz-${variant.versionName}$suffix.apk"
+        }
+    }
+
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
@@ -119,6 +134,7 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.webrtc)
+    implementation(libs.livekit.android)
 
     // A biblioteca entra sempre para o app compilar em qualquer maquina.
     // Sem google-services.json o Firebase nao inicializa, o app sobe igual

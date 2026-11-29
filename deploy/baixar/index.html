@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="pt-br">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f4f5f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f1216" media="(prefers-color-scheme: dark)">
+<title>Baixar o Voz</title>
+<style>
+  :root { color-scheme: light dark;
+    --bg:#f4f5f7; --card:#fff; --sunken:#f0f2f5; --tx:#111418; --mut:#667085; --line:#e4e7ec; --ac:#2563eb; --ac-soft:#e8efff; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0f1216; --card:#171b21; --sunken:#1e232b; --tx:#e9ecf1; --mut:#98a2b3; --line:#2a303a; --ac:#5b8cff; --ac-soft:#1d2a47; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--tx); font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  .wrap { max-width:480px; margin:0 auto; padding:40px 16px calc(48px + env(safe-area-inset-bottom)); }
+  .logo { width:56px; height:56px; border-radius:16px; background:var(--ac); color:#fff; display:grid; place-items:center;
+    font-weight:800; font-size:26px; margin-bottom:16px; box-shadow:0 10px 24px -8px color-mix(in srgb, var(--ac) 70%, transparent); }
+  h1 { font-size:28px; margin:0 0 4px; letter-spacing:-.01em; }
+  .sub { color:var(--mut); margin:0 0 24px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:18px; padding:20px; margin-bottom:14px; }
+  a.btn { display:flex; align-items:center; justify-content:center; gap:10px; background:var(--ac); color:#fff; text-decoration:none;
+    font-weight:650; font-size:17px; padding:16px; border-radius:14px; }
+  a.btn svg { width:20px; height:20px; }
+  .meta { display:flex; flex-wrap:wrap; gap:8px; margin-top:14px; justify-content:center; }
+  .pill { background:var(--sunken); color:var(--mut); font-size:13px; font-weight:600; padding:4px 10px; border-radius:99px; }
+  .pill.ver { background:var(--ac-soft); color:var(--ac); }
+  ol { padding-left:20px; margin:12px 0 0; }
+  li { margin-bottom:10px; }
+  .fine { color:var(--mut); font-size:14px; }
+  code { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; overflow-wrap:anywhere; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="logo">V</div>
+  <h1>Voz</h1>
+  <p class="sub">Ligacao por voz, so para quem foi convidado.</p>
+
+  <div class="card">
+    <a class="btn" id="download" href="/baixar/voz.apk">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-5-5m5 5 5-5M5 21h14"/></svg>
+      <span id="label">Baixar o aplicativo</span>
+    </a>
+    <div class="meta" id="meta"></div>
+  </div>
+
+  <div class="card">
+    <strong>Como instalar</strong>
+    <ol>
+      <li>Toque em <b>Baixar o aplicativo</b> acima.</li>
+      <li>O celular vai perguntar se pode instalar de fora da loja. Toque em <b>Permitir</b> ou <b>Configuracoes</b> e ligue a permissao.</li>
+      <li>Abra o arquivo baixado e toque em <b>Instalar</b>. Se ja tiver o Voz, ele e atualizado por cima, sem perder nada.</li>
+      <li>Primeira vez? Abra o Voz e digite o <b>codigo de convite</b> que voce recebeu.</li>
+    </ol>
+  </div>
+
+  <div class="card">
+    <strong>Precisa de um convite</strong>
+    <p class="fine" style="margin:8px 0 0">Cada pessoa recebe um codigo proprio, que serve uma vez so. Sem codigo nao da para criar conta.</p>
+  </div>
+
+  <p class="fine">Android 8 ou mais novo. <span id="hash"></span></p>
+</div>
+<script>
+// versao.json e escrito pelo scripts/publicar-apk.sh a cada versao publicada.
+// Sem ele o botao continua baixando voz.apk, que aponta para a mais nova.
+fetch('/baixar/versao.json', { cache: 'no-store' })
+  .then((r) => (r.ok ? r.json() : Promise.reject()))
+  .then((v) => {
+    document.getElementById('download').href = '/baixar/' + v.file
+    document.getElementById('label').textContent = 'Baixar o Voz ' + v.version
+    const mb = (v.size / 1048576).toFixed(0) + ' MB'
+    const date = new Date(v.publishedAt).toLocaleDateString('pt-BR', { dateStyle: 'medium' })
+    document.getElementById('meta').innerHTML =
+      '<span class="pill ver">versao ' + v.version + '</span><span class="pill">' + mb + '</span><span class="pill">' + date + '</span>'
+    document.getElementById('hash').innerHTML = 'SHA-256: <code>' + v.sha256 + '</code>'
+  })
+  .catch(() => {})
+</script>
+</body>
+</html>

@@ -11,6 +11,9 @@ process.env.DB_PATH = dbFile
 process.env.JWT_SECRET = 'segredo-de-teste'
 process.env.RING_TIMEOUT_SECONDS = '2'
 process.env.MAX_GROUP_PARTICIPANTS = '4'
+process.env.SIGNUP_RATE_LIMIT = '200'
+process.env.LOGIN_RATE_LIMIT = '200'
+process.env.PRESENCE_GRACE_SECONDS = '0.2'
 
 const { createApp } = await import('../src/app.js')
 const { initSignaling } = await import('../src/signaling.js')
@@ -141,6 +144,31 @@ test('gera um convite por pessoa', async () => {
   assert.match(res.body.invites[0].code, /^[2-9A-Z]{4}-[2-9A-Z]{4}$/)
   maria = { invite: res.body.invites[0] }
   joao = { invite: res.body.invites[1] }
+})
+
+test('nome que ja tem convite disponivel nao ganha um segundo', async () => {
+  const antes = await api('GET', '/api/admin/invites', { token: adminToken })
+
+  const res = await api('POST', '/api/admin/invites', {
+    token: adminToken,
+    body: { labels: ['Maria'] },
+  })
+  assert.equal(res.status, 409)
+  assert.equal(res.body.error, 'invite_label_duplicada')
+
+  // recusa a lista inteira sem gravar nada
+  const depois = await api('GET', '/api/admin/invites', { token: adminToken })
+  assert.equal(depois.body.invites.length, antes.body.invites.length)
+})
+
+test('nome repetido na mesma lista vira um convite so', async () => {
+  const res = await api('POST', '/api/admin/invites', {
+    token: adminToken,
+    body: { labels: ['Clara', 'clara', 'CLARA'] },
+  })
+  assert.equal(res.status, 201)
+  assert.equal(res.body.invites.length, 1)
+  assert.equal(res.body.invites[0].label, 'Clara')
 })
 
 test('convite individual serve uma vez so', async () => {
@@ -290,6 +318,111 @@ test('chamada nao atendida vira perdida sozinha', async () => {
   b.close()
 })
 
+// Chamada de tres: o terceiro atende depois. Enquanto o convite dele toca, a
+// cadeira fica 'ringing' no plano de todos (ninguem oferece midia para quem
+// ainda nao atendeu), e ao atender ela vira 'joined' para os dois que ja
+// estavam na linha. Era aqui que a voz do terceiro nao chegava em um dos lados.
+test('terceiro que atende depois entra na malha dos dois', async () => {
+  const extras = await api('POST', '/api/admin/invites', { token: adminToken, body: { labels: ['T1', 'T2'] } })
+  const people = []
+  for (const [i, invite] of extras.body.invites.entries()) {
+    const res = await api('POST', '/api/auth/signup', {
+      body: { inviteCode: invite.code, username: `tres${i}`, displayName: `Tres ${i}`, password: 'senha123' },
+    })
+    await api('POST', '/api/contacts', { token: maria.token, body: { username: `tres${i}` } })
+    await api('POST', '/api/contacts', { token: res.body.token, body: { username: 'maria' } })
+    people.push({ id: res.body.user.id, token: res.body.token })
+  }
+
+  const a = new Client(maria.token)
+  const b = new Client(people[0].token)
+  const c = new Client(people[1].token)
+  await a.connect()
+  await b.connect()
+  await c.connect()
+
+  a.send('call.start', { targets: [people[0].id, people[1].id], kind: 'group' })
+  const started = await a.waitFor('call.state', { match: (m) => m.call.kind === 'group' })
+  const callId = started.call.id
+  await b.waitFor('call.incoming', { match: (m) => m.call.id === callId })
+  await c.waitFor('call.incoming', { match: (m) => m.call.id === callId })
+
+  // o primeiro atende: a chamada vira 'answered' para todos
+  b.send('call.answer', { callId })
+  const afterB = await a.waitForCallState(callId, 'answered')
+  assert.equal(afterB.mediaPlan.peers.find((p) => p.userId === people[0].id).state, 'joined')
+  assert.equal(afterB.mediaPlan.peers.find((p) => p.userId === people[1].id).state, 'ringing')
+
+  // o terceiro recebe a chamada ja atendida, mas a cadeira dele continua tocando:
+  // e o que o app usa para seguir mostrando a tela de atender, em vez de entrar
+  // na chamada sem nunca mandar o call.answer.
+  const ringingForC = await c.waitForCallState(callId, 'answered')
+  assert.equal(ringingForC.call.participants.find((p) => p.userId === people[1].id).state, 'ringing')
+
+  // agora ele atende: os dois que estavam na linha passam a ver 'joined', e cada
+  // par tem exatamente um ofertante
+  c.send('call.answer', { callId })
+  for (const [client, selfId] of [[a, maria.id], [b, people[0].id]]) {
+    const plan = await client.waitFor('call.state', {
+      match: (m) => m.call.id === callId && m.mediaPlan.peers.find((p) => p.userId === people[1].id)?.state === 'joined',
+    })
+    const peer = plan.mediaPlan.peers.find((p) => p.userId === people[1].id)
+    assert.equal(peer.shouldOffer, selfId < people[1].id)
+  }
+  const planForC = await c.waitFor('call.state', {
+    match: (m) => m.call.id === callId && m.call.participants.every((p) => p.state === 'joined'),
+  })
+  assert.equal(planForC.mediaPlan.peers.length, 2)
+  for (const peer of planForC.mediaPlan.peers) {
+    assert.equal(peer.state, 'joined')
+    assert.equal(peer.shouldOffer, people[1].id < peer.userId)
+  }
+
+  a.send('call.hangup', { callId })
+  a.close(); b.close(); c.close()
+})
+
+// Convite que ninguem atende numa chamada que ja esta em andamento: a cadeira
+// nao pode ficar tocando para sempre, senao ela nunca recebe midia de ninguem
+// e some da conversa sem ninguem entender por que.
+test('convite esquecido numa chamada em andamento vira perdido', async () => {
+  const extras = await api('POST', '/api/admin/invites', { token: adminToken, body: { labels: ['E1'] } })
+  const invite = extras.body.invites[0]
+  const res = await api('POST', '/api/auth/signup', {
+    body: { inviteCode: invite.code, username: 'esquecido', displayName: 'Esquecido', password: 'senha123' },
+  })
+  await api('POST', '/api/contacts', { token: maria.token, body: { username: 'esquecido' } })
+  await api('POST', '/api/contacts', { token: res.body.token, body: { username: 'maria' } })
+
+  const a = new Client(maria.token)
+  const b = new Client(joao.token)
+  const c = new Client(res.body.token)
+  await a.connect()
+  await b.connect()
+  await c.connect()
+
+  a.send('call.start', { targets: [joao.id, res.body.user.id], kind: 'group' })
+  const started = await a.waitFor('call.state', { match: (m) => m.call.kind === 'group' })
+  const callId = started.call.id
+  await c.waitFor('call.incoming', { match: (m) => m.call.id === callId })
+
+  b.send('call.answer', { callId })
+  await a.waitForCallState(callId, 'answered')
+
+  const swept = await a.waitFor('call.state', {
+    timeoutMs: 12000,
+    match: (m) =>
+      m.call.id === callId && m.call.participants.find((p) => p.userId === res.body.user.id)?.state === 'missed',
+  })
+  // a chamada dos dois que atenderam continua de pe
+  assert.equal(swept.call.state, 'answered')
+  assert.equal(swept.mediaPlan.peers.length, 1)
+  assert.equal(swept.mediaPlan.peers[0].userId, joao.id)
+
+  a.send('call.hangup', { callId })
+  a.close(); b.close(); c.close()
+})
+
 test('estado da chamada sobrevive a queda de conexao', async () => {
   const a = new Client(maria.token)
   const b = new Client(joao.token)
@@ -329,6 +462,7 @@ test('grupo respeita o limite configurado', async () => {
     })
     ids.push(res.body.user.id)
     await api('POST', '/api/contacts', { token: maria.token, body: { username: `grupo${i}` } })
+    await api('POST', '/api/contacts', { token: res.body.token, body: { username: 'maria' } })
   }
 
   const a = new Client(maria.token)
@@ -411,4 +545,368 @@ test('sem token o WebSocket e fechado', async () => {
   const ws = new WebSocket(`${wsBase}?token=invalido`)
   const code = await new Promise((resolve) => ws.once('close', resolve))
   assert.equal(code, 4001)
+})
+
+test('excluir pessoa sem historico tira ela da lista', async () => {
+  const conv = await api('POST', '/api/admin/invites', { token: adminToken, body: { labels: ['Bruno'] } })
+  const signup = await api('POST', '/api/auth/signup', {
+    body: { inviteCode: conv.body.invites[0].code, username: 'bruno', displayName: 'Bruno', password: 'bruno123' },
+  })
+  assert.equal(signup.status, 201)
+  const brunoId = signup.body.user.id
+
+  const del = await api('DELETE', `/api/admin/users/${brunoId}`, { token: adminToken })
+  assert.equal(del.status, 200)
+  assert.equal(del.body.deleted.username, 'bruno')
+
+  const users = await api('GET', '/api/admin/users', { token: adminToken })
+  assert.equal(users.body.users.some((u) => u.id === brunoId), false)
+
+  // o convite gasto sai junto, entao o codigo nao fica orfao na lista
+  const invites = await api('GET', '/api/admin/invites', { token: adminToken })
+  assert.equal(invites.body.invites.some((i) => i.code === conv.body.invites[0].code), false)
+})
+
+test('administracao exclui quem tem historico; a pessoa cai na hora', async () => {
+  const conv = await api('POST', '/api/admin/invites', { token: adminToken, body: { labels: ['Hist A', 'Hist B'] } })
+  const mk = async (i, username) => {
+    const r = await api('POST', '/api/auth/signup', {
+      body: { inviteCode: conv.body.invites[i].code, username, displayName: username, password: 'senha123' },
+    })
+    return { id: r.body.user.id, token: r.body.token }
+  }
+  const a = await mk(0, 'hista')
+  const b = await mk(1, 'histb')
+  await api('POST', '/api/contacts', { token: a.token, body: { username: 'histb' } })
+  await api('POST', '/api/contacts', { token: b.token, body: { username: 'hista' } })
+
+  const ca = new Client(a.token)
+  await ca.connect()
+  const cb = new Client(b.token)
+  await cb.connect()
+
+  // uma chamada encerrada no historico e outra ao vivo
+  ca.send('call.start', { targets: [b.id], kind: 'direct' })
+  const first = await ca.waitFor('call.state', { match: (m) => m.call.state === 'ringing' })
+  ca.send('call.hangup', { callId: first.call.id })
+  await ca.waitForCallState(first.call.id, 'ended')
+
+  ca.send('call.start', { targets: [b.id], kind: 'direct' })
+  const live = await ca.waitFor('call.state', { match: (m) => m.call.id !== first.call.id && m.call.state === 'ringing' })
+  cb.send('call.answer', { callId: live.call.id })
+  await cb.waitForCallState(live.call.id, 'answered')
+
+  const closed = new Promise((resolve) => ca.ws.once('close', (code) => resolve(code)))
+  const res = await api('DELETE', `/api/admin/users/${a.id}`, { token: adminToken })
+  assert.equal(res.status, 200)
+  assert.equal(res.body.deleted.username, 'hista')
+
+  // quem estava na chamada ve ela acabar; o socket de quem saiu fecha
+  await cb.waitForCallState(live.call.id, 'ended')
+  assert.equal(await closed, 4001)
+
+  const users = await api('GET', '/api/admin/users', { token: adminToken })
+  assert.equal(users.body.users.some((u) => u.id === a.id), false)
+  const history = await api('GET', '/api/calls', { token: b.token })
+  assert.equal(history.body.calls.some((c) => c.id === first.call.id || c.id === live.call.id), false)
+  cb.close()
+})
+
+test('limpar historico tira so as chamadas encerradas', async () => {
+  const one = (await api('GET', '/api/admin/calls', { token: adminToken })).body.calls.find((c) => c.state === 'ended')
+  const del = await api('DELETE', `/api/admin/calls/${one.id}`, { token: adminToken })
+  assert.equal(del.status, 200)
+
+  const cleared = await api('DELETE', '/api/admin/calls', { token: adminToken })
+  assert.equal(cleared.status, 200)
+  const left = (await api('GET', '/api/admin/calls', { token: adminToken })).body.calls
+  assert.equal(left.some((c) => c.state === 'ended'), false)
+
+  assert.equal((await api('DELETE', '/api/admin/calls', { token: maria.token })).status, 403)
+})
+
+test('administracao nao exclui a propria conta', async () => {
+  const me = await api('GET', '/api/admin/users', { token: adminToken })
+  const admin = me.body.users.find((u) => u.isAdmin)
+  const res = await api('DELETE', `/api/admin/users/${admin.id}`, { token: adminToken })
+  assert.equal(res.status, 409)
+  assert.ok(['nao_pode_excluir_a_si', 'ultimo_admin'].includes(res.body.error))
+})
+
+test('esqueci a senha: pedido aparece no painel e a senha provisoria entra uma vez', async () => {
+  const conv = await api('POST', '/api/admin/invites', { token: adminToken, body: { labels: ['Carla'] } })
+  const signup = await api('POST', '/api/auth/signup', {
+    body: { inviteCode: conv.body.invites[0].code, username: 'carla', displayName: 'Carla', password: 'carla123' },
+  })
+  const oldToken = signup.body.token
+  const carlaId = signup.body.user.id
+
+  // mesma resposta para usuario que existe e que nao existe
+  const forgot = await api('POST', '/api/auth/forgot', { body: { username: 'carla' } })
+  const ghost = await api('POST', '/api/auth/forgot', { body: { username: 'fantasma' } })
+  assert.equal(forgot.status, 200)
+  assert.deepEqual(ghost.body, forgot.body)
+  await api('POST', '/api/auth/forgot', { body: { username: 'carla' } })
+
+  const overview = await api('GET', '/api/admin/overview', { token: adminToken })
+  assert.equal(overview.body.users.passwordResets, 1)
+  const listed = await api('GET', '/api/admin/users', { token: adminToken })
+  assert.ok(listed.body.users.find((u) => u.id === carlaId).resetRequestedAt)
+
+  const reset = await api('POST', `/api/admin/users/${carlaId}/reset-password`, { token: adminToken })
+  assert.equal(reset.status, 200)
+  assert.equal(reset.body.user.mustChangePassword, true)
+  const temp = reset.body.tempPassword
+
+  // sessao aberta com a senha antiga cai, e a senha antiga nao entra mais
+  assert.equal((await api('GET', '/api/auth/me', { token: oldToken })).status, 401)
+  const oldLogin = await api('POST', '/api/auth/login', { body: { username: 'carla', password: 'carla123' } })
+  assert.equal(oldLogin.status, 401)
+
+  const login = await api('POST', '/api/auth/login', { body: { username: 'carla', password: temp } })
+  assert.equal(login.status, 200)
+  assert.equal(login.body.user.mustChangePassword, true)
+
+  const after = await api('GET', '/api/admin/overview', { token: adminToken })
+  assert.equal(after.body.users.passwordResets, 0)
+
+  const change = await api('POST', '/api/auth/password', {
+    token: login.body.token,
+    body: { currentPassword: temp, newPassword: 'carla-nova' },
+  })
+  assert.equal(change.status, 200)
+  assert.equal(change.body.user.mustChangePassword, false)
+  assert.equal((await api('GET', '/api/auth/me', { token: login.body.token })).status, 401)
+  assert.equal((await api('GET', '/api/auth/me', { token: change.body.token })).status, 200)
+
+  const fresh = await api('POST', '/api/auth/login', { body: { username: 'carla', password: 'carla-nova' } })
+  assert.equal(fresh.status, 200)
+})
+
+test('troca de senha exige a senha atual', async () => {
+  const login = await api('POST', '/api/auth/login', { body: { username: 'joao', password: 'joao1234' } })
+  const res = await api('POST', '/api/auth/password', {
+    token: login.body.token,
+    body: { currentPassword: 'errada', newPassword: 'outra-senha' },
+  })
+  assert.equal(res.status, 401)
+})
+
+test('usuario comum nao redefine senha de ninguem', async () => {
+  const res = await api('POST', `/api/admin/users/${maria.id}/reset-password`, { token: maria.token })
+  assert.equal(res.status, 403)
+})
+
+async function putAvatar(token, bytes, type = 'image/jpeg') {
+  const res = await fetch(base + '/api/me/avatar', {
+    method: 'PUT',
+    headers: { 'content-type': type, authorization: `Bearer ${token}` },
+    body: bytes,
+  })
+  return { status: res.status, body: await res.json().catch(() => ({})) }
+}
+
+test('foto de perfil: envia, aparece para o contato e sai', async () => {
+  const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200, 7), Buffer.from([0xff, 0xd9])])
+  const up = await putAvatar(maria.token, jpeg)
+  assert.equal(up.status, 200)
+  assert.ok(up.body.user.avatarVersion)
+
+  const joaoLogin = await api('POST', '/api/auth/login', { body: { username: 'joao', password: 'joao1234' } })
+  const contacts = await api('GET', '/api/contacts', { token: joaoLogin.body.token })
+  const asContact = contacts.body.contacts.find((c) => c.id === maria.id)
+  if (asContact) assert.equal(asContact.avatarVersion, up.body.user.avatarVersion)
+
+  const img = await fetch(`${base}/api/users/${maria.id}/avatar`, { headers: { authorization: `Bearer ${joaoLogin.body.token}` } })
+  assert.equal(img.status, 200)
+  assert.equal(img.headers.get('content-type'), 'image/jpeg')
+  assert.deepEqual(Buffer.from(await img.arrayBuffer()), jpeg)
+
+  const del = await api('DELETE', '/api/me/avatar', { token: maria.token })
+  assert.equal(del.body.user.avatarVersion, null)
+  const gone = await fetch(`${base}/api/users/${maria.id}/avatar`, { headers: { authorization: `Bearer ${maria.token}` } })
+  assert.equal(gone.status, 404)
+})
+
+test('foto que nao e imagem ou grande demais e recusada', async () => {
+  assert.equal((await putAvatar(maria.token, Buffer.from('<script>alert(1)</script>'), 'image/png')).status, 415)
+  const huge = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(600 * 1024)])
+  assert.equal((await putAvatar(maria.token, huge)).status, 413)
+})
+
+test('convite usado ou cancelado sai da lista; disponivel nao', async () => {
+  const conv = await api('POST', '/api/admin/invites', { token: adminToken, body: { labels: ['Remover A', 'Remover B', 'Remover C'] } })
+  const [usado, cancelado, livre] = conv.body.invites
+
+  const signup = await api('POST', '/api/auth/signup', {
+    body: { inviteCode: usado.code, username: 'removea', displayName: 'Remover A', password: 'senha123' },
+  })
+  await api('POST', `/api/admin/invites/${cancelado.id}/revoke`, { token: adminToken })
+
+  const blocked = await api('DELETE', `/api/admin/invites/${livre.id}`, { token: adminToken })
+  assert.equal(blocked.status, 409)
+  assert.equal(blocked.body.error, 'invite_still_available')
+
+  assert.equal((await api('DELETE', `/api/admin/invites/${usado.id}`, { token: adminToken })).status, 200)
+  assert.equal((await api('DELETE', `/api/admin/invites/${cancelado.id}`, { token: adminToken })).status, 200)
+
+  const list = await api('GET', '/api/admin/invites', { token: adminToken })
+  const codes = list.body.invites.map((i) => i.code)
+  assert.equal(codes.includes(usado.code), false)
+  assert.equal(codes.includes(cancelado.code), false)
+  assert.equal(codes.includes(livre.code), true)
+
+  // a conta que nasceu do convite removido continua entrando
+  const login = await api('POST', '/api/auth/login', { body: { username: 'removea', password: 'senha123' } })
+  assert.equal(login.status, 200)
+  const users = await api('GET', '/api/admin/users', { token: adminToken })
+  assert.equal(users.body.users.find((u) => u.id === signup.body.user.id).inviteCode, null)
+
+  assert.equal((await api('DELETE', `/api/admin/invites/${livre.id}`, { token: maria.token })).status, 403)
+})
+
+test('quem conecta aparece online para os outros, e sai depois de cair', async () => {
+  const watcher = new Client(maria.token)
+  const hello = await watcher.connect()
+  assert.ok(Array.isArray(hello.online))
+
+  const login = await api('POST', '/api/auth/login', { body: { username: 'joao', password: 'joao1234' } })
+  const joaoClient = new Client(login.body.token)
+  await joaoClient.connect()
+  await watcher.waitFor('presence', { match: (m) => m.userId === joao.id && m.online === true })
+
+  const contacts = await api('GET', '/api/contacts', { token: maria.token })
+  assert.equal(contacts.body.contacts.find((c) => c.id === joao.id).online, true)
+
+  joaoClient.close()
+  await watcher.waitFor('presence', { match: (m) => m.userId === joao.id && m.online === false })
+  watcher.close()
+})
+
+test('contato e pedido: so entra na lista quando o outro aceita', async () => {
+  const conv = await api('POST', '/api/admin/invites', { token: adminToken, body: { labels: ['Req A', 'Req B', 'Req C'] } })
+  const mk = async (i, username) => {
+    const r = await api('POST', '/api/auth/signup', {
+      body: { inviteCode: conv.body.invites[i].code, username, displayName: username.toUpperCase(), password: 'senha123' },
+    })
+    return { id: r.body.user.id, token: r.body.token }
+  }
+  const a = await mk(0, 'reqa')
+  const b = await mk(1, 'reqb')
+  const c = await mk(2, 'reqc')
+  const cb = new Client(b.token)
+  await cb.connect()
+
+  const sent = await api('POST', '/api/contacts', { token: a.token, body: { username: 'reqb' } })
+  assert.equal(sent.status, 201)
+  assert.equal(sent.body.status, 'pending')
+  await cb.waitFor('contacts.changed')
+
+  // ainda nao e contato de ninguem, e nao da para ligar
+  assert.equal((await api('GET', '/api/contacts', { token: a.token })).body.contacts.length, 0)
+  const again = await api('POST', '/api/contacts', { token: a.token, body: { username: 'reqb' } })
+  assert.equal(again.status, 409)
+  assert.equal(again.body.error, 'request_pending')
+
+  const inbox = await api('GET', '/api/contacts/requests', { token: b.token })
+  assert.equal(inbox.body.incoming.length, 1)
+  assert.equal(inbox.body.incoming[0].user.username, 'reqa')
+  const outbox = await api('GET', '/api/contacts/requests', { token: a.token })
+  assert.equal(outbox.body.outgoing[0].user.username, 'reqb')
+
+  // so quem recebeu aceita
+  const reqId = inbox.body.incoming[0].id
+  assert.equal((await api('POST', `/api/contacts/requests/${reqId}/accept`, { token: a.token })).status, 404)
+  assert.equal((await api('POST', `/api/contacts/requests/${reqId}/accept`, { token: b.token })).status, 200)
+
+  const aList = (await api('GET', '/api/contacts', { token: a.token })).body.contacts
+  const bList = (await api('GET', '/api/contacts', { token: b.token })).body.contacts
+  assert.deepEqual(aList.map((x) => x.id), [b.id])
+  assert.deepEqual(bList.map((x) => x.id), [a.id])
+  assert.equal((await api('GET', '/api/contacts/requests', { token: b.token })).body.incoming.length, 0)
+  const dup = await api('POST', '/api/contacts', { token: a.token, body: { username: 'reqb' } })
+  assert.equal(dup.body.error, 'already_contact')
+
+  // recusar apaga o pedido sem criar contato; cancelar e de quem mandou
+  await api('POST', '/api/contacts', { token: c.token, body: { username: 'reqa' } })
+  const toA = (await api('GET', '/api/contacts/requests', { token: a.token })).body.incoming[0]
+  assert.equal((await api('POST', `/api/contacts/requests/${toA.id}/decline`, { token: a.token })).status, 200)
+  assert.equal((await api('GET', '/api/contacts', { token: c.token })).body.contacts.length, 0)
+
+  await api('POST', '/api/contacts', { token: c.token, body: { username: 'reqb' } })
+  const mine = (await api('GET', '/api/contacts/requests', { token: c.token })).body.outgoing[0]
+  assert.equal((await api('DELETE', `/api/contacts/requests/${mine.id}`, { token: b.token })).status, 404)
+  assert.equal((await api('DELETE', `/api/contacts/requests/${mine.id}`, { token: c.token })).status, 200)
+
+  // pedido cruzado vira contato na hora
+  await api('POST', '/api/contacts', { token: c.token, body: { username: 'reqb' } })
+  const cross = await api('POST', '/api/contacts', { token: b.token, body: { username: 'reqc' } })
+  assert.equal(cross.status, 200)
+  assert.equal(cross.body.status, 'accepted')
+
+  // tirar da lista tira dos dois lados
+  await api('DELETE', `/api/contacts/${a.id}`, { token: b.token })
+  assert.equal((await api('GET', '/api/contacts', { token: a.token })).body.contacts.some((x) => x.id === b.id), false)
+  cb.close()
+})
+
+test('remover e bloquear contato', async () => {
+  const conv = await api('POST', '/api/admin/invites', { token: adminToken, body: { labels: ['Blq A', 'Blq B'] } })
+  const mk = async (i, username) => {
+    const r = await api('POST', '/api/auth/signup', {
+      body: { inviteCode: conv.body.invites[i].code, username, displayName: username.toUpperCase(), password: 'senha123' },
+    })
+    return { id: r.body.user.id, token: r.body.token }
+  }
+  const a = await mk(0, 'blqa')
+  const b = await mk(1, 'blqb')
+  const friends = async () => {
+    await api('POST', '/api/contacts', { token: a.token, body: { username: 'blqb' } })
+    await api('POST', '/api/contacts', { token: b.token, body: { username: 'blqa' } })
+  }
+  const listOf = async (who) => (await api('GET', '/api/contacts', { token: who.token })).body.contacts.map((c) => c.id)
+
+  // remover tira dos dois lados
+  await friends()
+  assert.deepEqual(await listOf(a), [b.id])
+  assert.equal((await api('DELETE', `/api/contacts/${b.id}`, { token: a.token })).status, 200)
+  assert.deepEqual(await listOf(b), [])
+
+  // bloquear desfaz o contato e apaga pedido pendente
+  await friends()
+  await api('POST', '/api/contacts', { token: b.token, body: { username: 'blqa' } }).catch(() => {})
+  const blocked = await api('POST', `/api/contacts/${b.id}/block`, { token: a.token })
+  assert.equal(blocked.status, 200)
+  assert.deepEqual(await listOf(a), [])
+  assert.deepEqual(await listOf(b), [])
+  assert.deepEqual((await api('GET', '/api/contacts/blocked', { token: a.token })).body.blocked.map((x) => x.id), [b.id])
+
+  // bloqueado nao manda pedido, e nao fica sabendo que foi bloqueio
+  const refused = await api('POST', '/api/contacts', { token: b.token, body: { username: 'blqa' } })
+  assert.equal(refused.status, 403)
+  assert.equal(refused.body.message.includes('bloque'), false)
+  // quem bloqueou recebe o motivo
+  const mine = await api('POST', '/api/contacts', { token: a.token, body: { username: 'blqb' } })
+  assert.equal(mine.body.error, 'you_blocked')
+
+  // desbloquear libera pedido de novo
+  assert.equal((await api('DELETE', `/api/contacts/${b.id}/block`, { token: a.token })).status, 200)
+  assert.equal((await api('POST', '/api/contacts', { token: b.token, body: { username: 'blqa' } })).status, 201)
+})
+
+test('trocar a propria senha encerra o pedido de esqueci a senha', async () => {
+  await api('POST', '/api/auth/forgot', { body: { username: 'dona' } })
+  const before = await api('GET', '/api/admin/users', { token: adminToken })
+  assert.ok(before.body.users.find((u) => u.username === 'dona').resetRequestedAt)
+
+  const changed = await api('POST', '/api/auth/password', {
+    token: adminToken,
+    body: { currentPassword: 'senha-forte', newPassword: 'senha-forte-2' },
+  })
+  assert.equal(changed.status, 200)
+  adminToken = changed.body.token
+
+  const after = await api('GET', '/api/admin/users', { token: adminToken })
+  assert.equal(after.body.users.find((u) => u.username === 'dona').resetRequestedAt, null)
+  assert.equal((await api('GET', '/api/admin/overview', { token: adminToken })).body.users.passwordResets, 0)
 })

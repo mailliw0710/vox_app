@@ -27,6 +27,11 @@
 
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
+    <!-- O LiveKit declara camera e captura de tela. O app e so de voz: nada
+         disso pode aparecer para a pessoa na hora de instalar. -->
+    <uses-permission android:name="android.permission.CAMERA" tools:node="remove" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" tools:node="remove" />
+
     <uses-feature android:name="android.hardware.microphone" android:required="true" />
 
     <application
@@ -98,5 +103,8 @@
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"
             android:value="voz_calls" />
+        <service
+            android:name="io.livekit.android.room.track.screencapture.ScreenCaptureService"
+            tools:node="remove" />
     </application>
 </manifest>

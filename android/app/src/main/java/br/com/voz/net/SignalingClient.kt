@@ -49,6 +49,8 @@ sealed interface SignalingEvent {
         val iceServers: List<IceServerDto>,
         val limits: LimitsDto,
         val activeCalls: List<CallDto>,
+        /** Quem esta online agora; dai em diante chegam so as mudancas. */
+        val online: List<Int> = emptyList(),
     ) : SignalingEvent
 
     data class Incoming(val call: CallDto, val from: CallerDto, val mediaPlan: MediaPlanDto) : SignalingEvent
@@ -56,6 +58,11 @@ sealed interface SignalingEvent {
     data class Signal(val callId: String, val from: Int, val payload: SignalPayload) : SignalingEvent
     data class IceServers(val servers: List<IceServerDto>) : SignalingEvent
     data class Failure(val code: String, val message: String, val callId: String?) : SignalingEvent
+    /** Lista de grupos mudou no servidor: quem mostra a lista recarrega. */
+    data object GroupsChanged : SignalingEvent
+    data class Presence(val userId: Int, val online: Boolean) : SignalingEvent
+    /** Chegou, foi aceito ou recusado um pedido de contato: recarregar a lista. */
+    data object ContactsChanged : SignalingEvent
 }
 
 enum class ConnectionState { OFFLINE, CONNECTING, ONLINE }
@@ -77,6 +84,8 @@ class SignalingClient(
 ) {
 
     private val json: Json get() = api.json
+    // Lido e escrito tambem pelas threads do OkHttp.
+    @Volatile
     private var socket: WebSocket? = null
     private var reconnectJob: Job? = null
     private var attempt = 0
@@ -122,12 +131,19 @@ class SignalingClient(
 
     private suspend fun connectNow() {
         if (!wantConnection.get()) return
+        // Ja tem socket abrindo ou aberto: nao abre outro. O onAvailable da rede
+        // dispara logo no registro, junto com o start(), e as duas tentativas
+        // se derrubavam em loop.
+        if (socket != null && _connection.value != ConnectionState.OFFLINE) return
         val token = session.token() ?: return
-        socket?.close(1000, "reconectando")
+        val old = socket
+        socket = null
+        old?.close(1000, "reconectando")
         _connection.value = ConnectionState.CONNECTING
 
         val request = Request.Builder().url(api.webSocketUrl(token)).build()
-        socket = api.httpClient.newWebSocket(request, listener)
+        val created = api.httpClient.newWebSocket(request, Listener())
+        socket = created
     }
 
     private fun scheduleReconnect() {
@@ -141,25 +157,40 @@ class SignalingClient(
         }
     }
 
-    private val listener = object : WebSocketListener() {
+    /**
+     * Um listener por socket. Eventos de um socket que ja foi trocado sao
+     * ignorados: antes o listener era um so, e o "fechou" do socket antigo
+     * mandava reconectar, o que fechava o novo, que mandava reconectar de novo.
+     * O resultado era a faixa de "Reconectando" que nunca saia da tela.
+     */
+    private inner class Listener : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
+            if (webSocket !== socket) return
             attempt = 0
             _connection.value = ConnectionState.ONLINE
             send("sync")
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
+            if (webSocket !== socket) return
             val root = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
             dispatch(root)
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            if (webSocket !== socket) return
             Log.w(TAG, "socket caiu: ${t.message}")
             _connection.value = ConnectionState.OFFLINE
             scheduleReconnect()
         }
 
+        // O servidor pediu para fechar: responde, senao a conexao fica meio aberta.
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(code, null)
+        }
+
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            if (webSocket !== socket) return
             _connection.value = ConnectionState.OFFLINE
             if (code == 4001) {
                 // token invalido: reconectar em loop so gasta bateria
@@ -182,6 +213,14 @@ class SignalingClient(
                             iceServers = decodeList(root, "iceServers"),
                             limits = root["limits"]?.let { json.decodeFromJsonElement(LimitsDto.serializer(), it) } ?: LimitsDto(),
                             activeCalls = decodeList(root, "activeCalls"),
+                            online = decodeList(root, "online"),
+                        )
+                    )
+
+                    "presence" -> _events.emit(
+                        SignalingEvent.Presence(
+                            userId = root["userId"]!!.jsonPrimitive.content.toInt(),
+                            online = root["online"]!!.jsonPrimitive.content.toBoolean(),
                         )
                     )
 
@@ -225,6 +264,10 @@ class SignalingClient(
                             callId = root["callId"]?.jsonPrimitive?.content,
                         )
                     )
+
+                    "groups.changed" -> _events.emit(SignalingEvent.GroupsChanged)
+
+                    "contacts.changed" -> _events.emit(SignalingEvent.ContactsChanged)
 
                     "pong" -> Unit
                     else -> Log.d(TAG, "tipo ignorado: $type")
@@ -292,6 +335,17 @@ class SignalingClient(
     fun sendStats(callId: String, sample: StatsSample) = send("stats") {
         put("callId", callId)
         put("sample", json.encodeToJsonElement(StatsSample.serializer(), sample))
+    }
+
+    fun joinGroup(groupId: Int, clientEventId: String = UUID.randomUUID().toString()) = send("group.join") {
+        put("groupId", groupId)
+        put("clientEventId", clientEventId)
+    }
+
+    /** Avisa a chamada que o microfone foi desligado ou ligado, para os outros verem. */
+    fun setMuted(callId: String, muted: Boolean) = send("call.mute") {
+        put("callId", callId)
+        put("muted", muted)
     }
 
     fun requestSync() = send("sync")
