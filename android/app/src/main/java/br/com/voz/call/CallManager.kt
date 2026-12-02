@@ -347,7 +347,9 @@ class CallManager(
         val friendly = when (event.code) {
             "not_a_contact" -> "Voce so liga para quem esta na sua lista."
             "callee_disabled" -> "O acesso dessa pessoa foi desativado."
-            "group_too_large" -> "Essa chamada tem gente demais para o limite atual."
+            // O servidor diz quantas pessoas cabem de verdade; trocar por um
+            // texto generico escondia o numero de quem precisa de linha maior.
+            "group_too_large" -> event.message
             "unauthorized" -> "Sua sessao expirou. Entre de novo."
             "group_not_found" -> "Este grupo nao existe mais."
             "network" -> "Sem conexao com o servidor."
