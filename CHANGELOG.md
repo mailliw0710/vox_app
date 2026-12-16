@@ -8,6 +8,7 @@ O link `https://cuteanne.tech/baixar/voz.apk` sempre entrega a mais nova.
 
 | Versao | versionCode | Data | Resumo |
 | --- | --- | --- | --- |
+| 0.6.6 | 15 | 16/12/2026 | Chamada de tres ou mais corrigida, assinada com a chave definitiva |
 | 0.6.3 | 12 | 16/12/2026 | Todo mundo ouve quem entra por ultimo na chamada em grupo |
 | 0.6.2 | 11 | 24/09/2026 | Som dos dois lados na ligacao, toque e tom de chamando |
 | 0.6.1 | 10 | 24/09/2026 | Remover e bloquear contato |
@@ -19,6 +20,33 @@ O link `https://cuteanne.tech/baixar/voz.apk` sempre entrega a mais nova.
 | 0.3.0 | 4 | 24/09/2026 | Chamada em grupo de ate 50 pessoas pelo LiveKit |
 | 0.2.0 | 3 | 23/09/2026 | Esqueci a senha, foto de perfil, cadastro volta para o login |
 | 0.1.1 | 2 | 23/09/2026 | Primeira versao publicada |
+
+---
+
+## 0.6.6 — Versao publicada com a chave definitiva
+
+Renumeracao para 0.6.6 (versionCode 15) para ficar acima das builds internas
+0.6.4 e 0.6.5, geradas em teste em outubro e nunca publicadas. O conteudo do app
+e o mesmo da 0.6.3: a correcao da chamada em grupo. A diferenca e a assinatura e
+o servidor.
+
+### App
+
+- **Mesmas correcoes da 0.6.3**: numa chamada com tres ou mais pessoas, quem
+  atende por ultimo passa a ser ouvido por todos; e o aviso de grupo cheio
+  mostra o numero real de pessoas que cabem.
+- **Assinatura unificada.** A partir desta versao o APK e sempre assinado com a
+  chave de release definitiva (`voz.jks`), entao as proximas atualizacoes
+  instalam por cima sem reinstalar. Como a 0.6.2 publicada tinha outra
+  assinatura, a subida para a 0.6.6 pede uma reinstalacao unica.
+
+### Servidor
+
+- **Codigo do servidor no VPS atualizado para a versao do repositorio.** O
+  servidor vinha rodando arquivos copiados a mao em outubro, anteriores a
+  correcao; agora roda o codigo commitado, que inclui a parte de servidor da
+  correcao da chamada em grupo (limpeza do convite que fica tocando depois que
+  outro ja atendeu, e plano de midia so para quem ja entrou).
 
 ---
 
