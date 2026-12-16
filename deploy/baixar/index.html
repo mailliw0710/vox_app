@@ -61,7 +61,7 @@
     <p class="fine" style="margin:8px 0 0">Cada pessoa recebe um codigo proprio, que serve uma vez so. Sem codigo nao da para criar conta.</p>
   </div>
 
-  <p class="fine">Android 8 ou mais novo. <span id="hash"></span></p>
+  <p class="fine">Android 8 ou mais novo.</p>
 </div>
 <script>
 // versao.json e escrito pelo scripts/publicar-apk.sh a cada versao publicada.
@@ -75,7 +75,6 @@ fetch('/baixar/versao.json', { cache: 'no-store' })
     const date = new Date(v.publishedAt).toLocaleDateString('pt-BR', { dateStyle: 'medium' })
     document.getElementById('meta').innerHTML =
       '<span class="pill ver">versao ' + v.version + '</span><span class="pill">' + mb + '</span><span class="pill">' + date + '</span>'
-    document.getElementById('hash').innerHTML = 'SHA-256: <code>' + v.sha256 + '</code>'
   })
   .catch(() => {})
 </script>
