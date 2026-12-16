@@ -8,6 +8,7 @@ O link `https://cuteanne.tech/baixar/voz.apk` sempre entrega a mais nova.
 
 | Versao | versionCode | Data | Resumo |
 | --- | --- | --- | --- |
+| 0.6.3 | 12 | 16/12/2026 | Todo mundo ouve quem entra por ultimo na chamada em grupo |
 | 0.6.2 | 11 | 24/09/2026 | Som dos dois lados na ligacao, toque e tom de chamando |
 | 0.6.1 | 10 | 24/09/2026 | Remover e bloquear contato |
 | 0.6.0 | 9 | 24/09/2026 | Pedido de contato com aceite, presenca so com a bolinha |
@@ -18,6 +19,24 @@ O link `https://cuteanne.tech/baixar/voz.apk` sempre entrega a mais nova.
 | 0.3.0 | 4 | 24/09/2026 | Chamada em grupo de ate 50 pessoas pelo LiveKit |
 | 0.2.0 | 3 | 23/09/2026 | Esqueci a senha, foto de perfil, cadastro volta para o login |
 | 0.1.1 | 2 | 23/09/2026 | Primeira versao publicada |
+
+---
+
+## 0.6.3 — Todo mundo ouve quem entra por ultimo
+
+### App
+
+- **Chamada em grupo: quem atende por ultimo passa a ser ouvido por todos.** Numa
+  chamada com tres ou mais pessoas, quando alguem atendia depois que os outros ja
+  estavam conversando, a voz dessa pessoa nao chegava a um dos lados: os dois
+  primeiros se ouviam, mas nao ouviam o ultimo a entrar. O convite que ainda
+  estava tocando era tratado como atendido e abria o microfone antes da hora, e a
+  oferta de conexao se perdia. Agora o convite so entra na chamada depois que a
+  pessoa atende de fato. Vale em todos os modos: grupo pequeno em malha e sala de
+  grupo pelo servidor (SFU).
+- **Aviso de grupo cheio mostra o numero real.** Ao tentar uma chamada maior que
+  o limite, o app diz quantas pessoas cabem de verdade, em vez do "gente demais
+  para o limite atual" generico.
 
 ---
 
