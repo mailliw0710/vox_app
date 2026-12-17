@@ -41,6 +41,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.util.UUID
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 
 sealed interface SignalingEvent {
@@ -91,6 +92,14 @@ class SignalingClient(
     private var attempt = 0
     private val wantConnection = AtomicBoolean(false)
 
+    // Acoes do usuario que nao podem se perder se o socket ainda nao abriu:
+    // atender, recusar, desligar, ligar, entrar no grupo. O aparelho aceso
+    // pelo push mostra a tela da chamada antes de o socket conectar, e um
+    // "atender" tocado nesse instante caia no vazio: a chamada ficava tocando
+    // para sempre e so desligar e ligar de novo resolvia. Todas essas acoes
+    // carregam clientEventId, entao reenviar depois de conectar nao duplica nada.
+    private val pending = ConcurrentLinkedQueue<String>()
+
     private val _events = MutableSharedFlow<SignalingEvent>(extraBufferCapacity = 64)
     val events: SharedFlow<SignalingEvent> = _events
 
@@ -126,6 +135,7 @@ class SignalingClient(
         runCatching { connectivity?.unregisterNetworkCallback(networkCallback) }
         socket?.close(1000, "saindo")
         socket = null
+        pending.clear()
         _connection.value = ConnectionState.OFFLINE
     }
 
@@ -169,6 +179,8 @@ class SignalingClient(
             attempt = 0
             _connection.value = ConnectionState.ONLINE
             send("sync")
+            // Esvazia o que o usuario pediu enquanto o socket ainda abria.
+            flushPending()
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
@@ -292,36 +304,54 @@ class SignalingClient(
 
     // --------------------------------------------------------------- envio
 
-    private fun send(type: String, build: JsonObjectBuilder.() -> Unit = {}) {
+    private fun send(type: String, queued: Boolean = false, build: JsonObjectBuilder.() -> Unit = {}) {
         val payload = buildJsonObject {
             put("type", type)
             build()
         }
-        val ok = socket?.send(payload.toString()) ?: false
-        if (!ok) Log.w(TAG, "mensagem $type nao saiu, socket indisponivel")
+        val text = payload.toString()
+        if (socket?.send(text) == true) return
+        if (queued) {
+            pending.add(text)
+            Log.w(TAG, "mensagem $type na fila ate o socket abrir")
+            // Garante que existe uma tentativa de conexao em curso para
+            // esvaziar a fila; connectNow nao abre um segundo socket a toa.
+            if (wantConnection.get()) scope.launch { connectNow() }
+        } else {
+            Log.w(TAG, "mensagem $type nao saiu, socket indisponivel")
+        }
+    }
+
+    /** Reenvia, em ordem, o que ficou na fila enquanto o socket estava fora. */
+    private fun flushPending() {
+        val s = socket ?: return
+        while (true) {
+            val next = pending.peek() ?: break
+            if (s.send(next)) pending.poll() else break
+        }
     }
 
     /** clientEventId torna a acao idempotente: reenvio depois de queda nao duplica nada. */
     fun startCall(targets: List<Int>, group: Boolean, clientEventId: String = UUID.randomUUID().toString()) =
-        send("call.start") {
+        send("call.start", queued = true) {
             put("kind", if (group) "group" else "direct")
             put("clientEventId", clientEventId)
             putJsonArray("targets") { targets.forEach { add(it) } }
         }
 
-    fun answer(callId: String, clientEventId: String = UUID.randomUUID().toString()) = send("call.answer") {
+    fun answer(callId: String, clientEventId: String = UUID.randomUUID().toString()) = send("call.answer", queued = true) {
         put("callId", callId)
         put("clientEventId", clientEventId)
     }
 
     fun reject(callId: String, reason: String = "rejected", clientEventId: String = UUID.randomUUID().toString()) =
-        send("call.reject") {
+        send("call.reject", queued = true) {
             put("callId", callId)
             put("reason", reason)
             put("clientEventId", clientEventId)
         }
 
-    fun hangup(callId: String, clientEventId: String = UUID.randomUUID().toString()) = send("call.hangup") {
+    fun hangup(callId: String, clientEventId: String = UUID.randomUUID().toString()) = send("call.hangup", queued = true) {
         put("callId", callId)
         put("clientEventId", clientEventId)
     }
@@ -337,10 +367,12 @@ class SignalingClient(
         put("sample", json.encodeToJsonElement(StatsSample.serializer(), sample))
     }
 
-    fun joinGroup(groupId: Int, clientEventId: String = UUID.randomUUID().toString()) = send("group.join") {
-        put("groupId", groupId)
-        put("clientEventId", clientEventId)
-    }
+    fun joinGroup(groupId: Int, password: String? = null, clientEventId: String = UUID.randomUUID().toString()) =
+        send("group.join", queued = true) {
+            put("groupId", groupId)
+            put("clientEventId", clientEventId)
+            if (password != null) put("password", password)
+        }
 
     /** Avisa a chamada que o microfone foi desligado ou ligado, para os outros verem. */
     fun setMuted(callId: String, muted: Boolean) = send("call.mute") {

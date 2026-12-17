@@ -16,7 +16,7 @@ import {
   setAvatar,
 } from '../repo.js'
 import { requireAuth } from '../middleware.js'
-import { createGroup, deleteGroup, listGroups } from '../groups.js'
+import { createGroup, deleteGroup, listGroups, setGroupPassword } from '../groups.js'
 import { announceCallEnded, notifyContactsChanged, notifyGroupsChanged, onlineUserIds } from '../signaling.js'
 import { callHistory, callEvents, recordStats, statsSummary } from '../calls.js'
 
@@ -141,6 +141,17 @@ appRouter.post('/groups', (req, res, next) => {
     const group = createGroup(req.user.id, req.body?.name)
     notifyGroupsChanged()
     res.status(201).json({ group })
+  } catch (err) {
+    next(err)
+  }
+})
+
+// Definir ou tirar a senha da sala. password vazio ou ausente deixa aberta.
+appRouter.put('/groups/:id/password', (req, res, next) => {
+  try {
+    const group = setGroupPassword(Number(req.params.id), req.user, req.body?.password ?? '')
+    notifyGroupsChanged()
+    res.json({ group })
   } catch (err) {
     next(err)
   }

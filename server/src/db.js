@@ -168,6 +168,9 @@ const COLUMNS = [
   ['users', 'avatar_version', 'INTEGER'],
   ['calls', 'group_id', 'INTEGER'],
   ['call_participants', 'muted', 'INTEGER NOT NULL DEFAULT 0'],
+  // Senha opcional da sala de grupo. Nulo = sala aberta, como sempre foi.
+  ['groups', 'password_hash', 'TEXT'],
+  ['groups', 'password_salt', 'TEXT'],
 ]
 
 function migrate(handle) {

@@ -260,6 +260,7 @@ const HANDLERS = {
       groupId: Number(msg.groupId),
       userId: ctx.user.id,
       clientEventId: msg.clientEventId ?? null,
+      password: msg.password ?? null,
     })
     broadcastCall(snapshot)
     notifyGroupsChanged()

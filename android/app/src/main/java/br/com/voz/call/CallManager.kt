@@ -378,15 +378,19 @@ class CallManager(
         signaling.startCall(targetIds, group)
     }
 
-    /** Entra na sala de voz do grupo. Nao toca para ninguem: quem quiser, entra. */
-    fun joinGroup(groupId: Int) {
+    /**
+     * Entra na sala de voz do grupo. Nao toca para ninguem: quem quiser, entra.
+     * Sala com senha pede a senha; quem criou o grupo e a administracao entram
+     * sem ela, e o servidor e quem confere.
+     */
+    fun joinGroup(groupId: Int, password: String? = null) {
         if (currentCallId != null) {
             _state.update { it.copy(message = "Saia da chamada atual antes de entrar no grupo.") }
             return
         }
         joiningGroupId = groupId
         _state.update { it.copy(message = null) }
-        signaling.joinGroup(groupId)
+        signaling.joinGroup(groupId, password)
     }
 
     fun answer() {

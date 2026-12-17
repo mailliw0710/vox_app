@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import { db, nowIso, tx } from './db.js'
 import { AppError, findUserById, isContact } from './repo.js'
+import { verifyPassword } from './crypto.js'
 import { config } from './config.js'
 import { groupLimit, sfuEnabled } from './livekit.js'
 
@@ -239,7 +240,7 @@ export function activeRoomCalls() {
 
 // Entrar na sala do grupo. Sem ninguem dentro, a chamada nasce aqui mesmo,
 // ja atendida: nao existe toque, quem quiser falar entra.
-export function joinRoom({ groupId, userId, clientEventId = null }) {
+export function joinRoom({ groupId, userId, clientEventId = null, password = null }) {
   const user = findUserById(userId)
   if (!user || user.disabled_at) throw new AppError(403, 'user_disabled', 'Acesso desativado.')
   if (!sfuEnabled()) throw new AppError(503, 'sfu_off', 'As salas de grupo estao desligadas no servidor.')
@@ -256,6 +257,24 @@ export function joinRoom({ groupId, userId, clientEventId = null }) {
     }
 
     let callId = activeRoomCall(groupId)
+
+    // Sala protegida por senha: quem nao criou o grupo, nao e da administracao
+    // e ainda nao esta dentro precisa dar a senha certa para entrar. Quem ja
+    // esta na sala (reconexao, por exemplo) nao e perguntado de novo, e o
+    // criador e a administracao, que gerenciam a sala, entram sem senha.
+    if (group.password_hash) {
+      const seat = callId
+        ? db.prepare('SELECT state FROM call_participants WHERE call_id = ? AND user_id = ?').get(callId, userId)
+        : null
+      const alreadyJoined = seat?.state === 'joined'
+      const manages = user.is_admin === 1 || user.id === group.created_by
+      if (!alreadyJoined && !manages) {
+        if (!password || !verifyPassword(String(password), group.password_hash, group.password_salt)) {
+          throw new AppError(403, 'room_password', 'Senha da sala incorreta.')
+        }
+      }
+    }
+
     if (!callId) {
       callId = crypto.randomUUID()
       db.prepare(

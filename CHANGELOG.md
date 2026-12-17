@@ -8,6 +8,7 @@ O link `https://cuteanne.tech/baixar/voz.apk` sempre entrega a mais nova.
 
 | Versao | versionCode | Data | Resumo |
 | --- | --- | --- | --- |
+| 0.6.7 | 16 | 17/12/2026 | Atender confiavel ao ser acordado pelo push, desligar visivel, sala de grupo com senha |
 | 0.6.6 | 15 | 16/12/2026 | Chamada de tres ou mais corrigida, assinada com a chave definitiva |
 | 0.6.3 | 12 | 16/12/2026 | Todo mundo ouve quem entra por ultimo na chamada em grupo |
 | 0.6.2 | 11 | 24/09/2026 | Som dos dois lados na ligacao, toque e tom de chamando |
@@ -20,6 +21,36 @@ O link `https://cuteanne.tech/baixar/voz.apk` sempre entrega a mais nova.
 | 0.3.0 | 4 | 24/09/2026 | Chamada em grupo de ate 50 pessoas pelo LiveKit |
 | 0.2.0 | 3 | 23/09/2026 | Esqueci a senha, foto de perfil, cadastro volta para o login |
 | 0.1.1 | 2 | 23/09/2026 | Primeira versao publicada |
+
+---
+
+## 0.6.7 — Atender confiavel, desligar sempre a mao, salas com senha
+
+### App
+
+- **Atender parava de funcionar quando a chamada chegava com o app dormindo.**
+  O aparelho aceso pelo push mostrava a tela da chamada antes de o socket
+  conectar; um toque em **Atender** nesse instante caia no vazio e a chamada
+  ficava tocando para sempre — so desligar e ligar de novo resolvia. Agora as
+  acoes do usuario (atender, recusar, desligar, ligar, entrar no grupo) esperam
+  o socket abrir e saem assim que ele conecta, sem se perder. Como cada uma
+  carrega um identificador proprio, reenviar nunca duplica a acao.
+- **Botao de desligar sempre visivel.** A notificacao da chamada em andamento
+  agora usa o estilo de chamada do proprio Android: um botao vermelho de
+  desligar bem grande, que aparece na tela bloqueada e no alto da gaveta de
+  notificacoes. Antes, quando uma ligacao de outro app (celular, WhatsApp)
+  tomava a tela, a pessoa voltava para o Voz e nao achava como desligar.
+- **Sala de grupo com senha.** Quem criou o grupo e a administracao podem por
+  uma senha na sala. A partir dai, so quem souber a senha entra; quem criou e a
+  administracao continuam entrando direto. A senha pode ser trocada ou removida
+  a qualquer momento, e grupos protegidos aparecem marcados com "com senha".
+
+### Servidor
+
+- **Suporte a senha de sala.** Nova coluna opcional de senha nos grupos (sala
+  sem senha continua aberta, como antes), rota para o dono ou a administracao
+  definir/trocar/remover, e conferencia da senha na entrada da sala. A senha e
+  guardada com hash e salt, como a senha das contas, e nunca sai na listagem.
 
 ---
 

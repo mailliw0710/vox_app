@@ -345,3 +345,74 @@ test('so quem criou ou a administracao apaga o grupo', async () => {
   const byAdmin = await api('DELETE', `/api/groups/${outro.body.group.id}`, { token: adminToken })
   assert.equal(byAdmin.status, 200)
 })
+
+test('sala com senha: so o dono ou a administracao define, e quem entra precisa acertar', async () => {
+  const creator = people[1]
+  const outsider = people[2]
+  const created = await api('POST', '/api/groups', { token: creator.token, body: { name: 'Reuniao' } })
+  assert.equal(created.status, 201)
+  const groupId = created.body.group.id
+  assert.equal(created.body.group.hasPassword, false)
+  assert.equal(created.body.group.canSetPassword, true)
+
+  // quem nao criou e nao e admin nao mexe na senha
+  const refused = await api('PUT', `/api/groups/${groupId}/password`, { token: outsider.token, body: { password: 'abcd' } })
+  assert.equal(refused.status, 403)
+  assert.equal(refused.body.error, 'group_not_owner')
+
+  // senha curta demais e recusada
+  const weak = await api('PUT', `/api/groups/${groupId}/password`, { token: creator.token, body: { password: 'ab' } })
+  assert.equal(weak.status, 400)
+
+  // o dono poe a senha
+  const set = await api('PUT', `/api/groups/${groupId}/password`, { token: creator.token, body: { password: 'abcd' } })
+  assert.equal(set.status, 200)
+  assert.equal(set.body.group.hasPassword, true)
+
+  // a lista diz que tem senha, mas nunca devolve a senha em si
+  const listed = (await api('GET', '/api/groups', { token: outsider.token })).body.groups.find((g) => g.id === groupId)
+  assert.equal(listed.hasPassword, true)
+  assert.equal(listed.canSetPassword, false)
+  assert.ok(!('password' in listed) && !('passwordHash' in listed) && !('password_hash' in listed))
+
+  // senha ausente ou errada nao entra, e a sala nem chega a nascer
+  outsider.client.queue.length = 0
+  outsider.client.send('group.join', { groupId })
+  await outsider.client.waitFor('error', { match: (m) => m.error === 'room_password' })
+  outsider.client.send('group.join', { groupId, password: 'xxxx' })
+  await outsider.client.waitFor('error', { match: (m) => m.error === 'room_password' })
+
+  // senha certa entra
+  outsider.client.send('group.join', { groupId, password: 'abcd' })
+  const inRoom = await outsider.client.waitFor('call.state', {
+    match: (m) =>
+      m.call.kind === 'room' &&
+      m.call.state === 'answered' &&
+      m.call.participants.some((p) => p.userId === outsider.id && p.state === 'joined'),
+  })
+  const callId = inRoom.call.id
+
+  // o dono entra sem precisar da senha
+  creator.client.queue.length = 0
+  creator.client.send('group.join', { groupId })
+  await creator.client.waitFor('call.state', {
+    match: (m) => m.call.id === callId && m.call.participants.some((p) => p.userId === creator.id && p.state === 'joined'),
+  })
+
+  // a administracao tira a senha de um grupo que nao e dela
+  const cleared = await api('PUT', `/api/groups/${groupId}/password`, { token: adminToken, body: { password: '' } })
+  assert.equal(cleared.status, 200)
+  assert.equal(cleared.body.group.hasPassword, false)
+
+  // sem senha, qualquer um entra de novo
+  const other = people[3]
+  other.client.queue.length = 0
+  other.client.send('group.join', { groupId })
+  await other.client.waitFor('call.state', {
+    match: (m) => m.call.id === callId && m.call.participants.some((p) => p.userId === other.id && p.state === 'joined'),
+  })
+
+  // encerra a sala para nao deixar chamada viva para os proximos testes
+  for (const p of [outsider, creator, other]) p.client.send('call.hangup', { callId })
+  await creator.client.waitFor('call.state', { match: (m) => m.call.id === callId && m.call.state === 'ended' })
+})

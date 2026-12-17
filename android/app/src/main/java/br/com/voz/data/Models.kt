@@ -151,6 +151,8 @@ data class GroupDto(
     val createdAt: String,
     val createdBy: GroupCreatorDto? = null,
     val canDelete: Boolean = false,
+    val canSetPassword: Boolean = false,
+    val hasPassword: Boolean = false,
     val live: GroupLiveDto? = null,
 )
 
@@ -159,6 +161,10 @@ data class GroupsResponse(val groups: List<GroupDto>)
 
 @Serializable
 data class CreateGroupRequest(val name: String)
+
+/** Senha vazia tira a senha e deixa a sala aberta de novo. */
+@Serializable
+data class SetGroupPasswordRequest(val password: String)
 
 @Serializable
 data class CallsResponse(val calls: List<CallDto>)

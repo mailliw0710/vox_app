@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
 import br.com.voz.R
 import br.com.voz.ui.OngoingCallActivity
 
@@ -60,22 +61,36 @@ class CallForegroundService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
+        // Estilo de chamada do proprio Android: o sistema desenha um botao
+        // vermelho de desligar bem visivel, que aparece na tela bloqueada e no
+        // alto da gaveta de notificacoes. Era o que faltava quando uma ligacao
+        // de outro app tomava a tela: a pessoa voltava para o Voz e nao achava
+        // como desligar. Com o CallStyle o botao fica sempre a um toque, venha
+        // de onde vier. Em Android antigo o NotificationCompat cai no botao de
+        // acao comum, que ja existia.
+        val person = Person.Builder().setName(title).setImportant(true).build()
+        val callStyle = NotificationCompat.CallStyle.forOngoingCall(person, hangup)
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.sym_action_call)
             .setContentTitle(title)
             .setContentText(getString(if (ongoing) R.string.em_chamada else R.string.chamando))
+            .setStyle(callStyle)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setColorized(true)
+            .setColor(NOTIFICATION_COLOR)
             .setOngoing(true)
             .setUsesChronometer(ongoing)
             .setContentIntent(open)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, getString(R.string.desligar), hangup)
             .build()
     }
 
     companion object {
         const val CHANNEL_ID = "voz_calls"
         private const val NOTIFICATION_ID = 4711
+        // Verde do app, para o cartao colorido da notificacao de chamada.
+        private const val NOTIFICATION_COLOR = 0xFF1E8E5A.toInt()
         private const val EXTRA_CALL_ID = "call_id"
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_ONGOING = "ongoing"

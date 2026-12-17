@@ -64,6 +64,10 @@ class ScreensTest {
             createdBy = GroupCreatorDto(4, "Carlos Eduardo"),
             live = GroupLiveDto("c3", 2, listOf(GroupMemberDto(4, "Carlos Eduardo"), GroupMemberDto(5, "Beatriz Rocha"))),
         ),
+        GroupDto(
+            id = 4, name = "Diretoria", createdAt = "", canDelete = true, canSetPassword = true, hasPassword = true,
+            createdBy = GroupCreatorDto(1, "Maria Souza"),
+        ),
     )
 
     private fun api() = VozApi(Session(paparazzi.context))

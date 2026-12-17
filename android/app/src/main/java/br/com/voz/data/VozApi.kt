@@ -213,6 +213,12 @@ class VozApi(
         request("DELETE", "/api/groups/$id")
     }
 
+    /** Define, troca ou tira (senha vazia) a senha da sala do grupo. */
+    suspend fun setGroupPassword(id: Int, password: String) {
+        val body = json.encodeToString(SetGroupPasswordRequest.serializer(), SetGroupPasswordRequest(password))
+        request("PUT", "/api/groups/$id/password", body)
+    }
+
     suspend fun history(limit: Int = 50): List<CallDto> =
         json.decodeFromString<CallsResponse>(request("GET", "/api/calls?limit=$limit")).calls
 }
