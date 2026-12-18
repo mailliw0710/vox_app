@@ -300,6 +300,11 @@ class CallManager(
         // preparado na primeira, senao o modo anterior se perdia no fim.
         if (!audioActive) {
             audioActive = true
+            // Para o toque ANTES de fixar a saida de audio. O toque recebido e um
+            // Ringtone num coletor separado; se ele parar depois que a chamada fica
+            // ativa, a parada rouba a rota e o viva-voz nao pegava em quem recebia a
+            // ligacao (em quem ligava o "tuu" ja era no canal de voz, por isso pegava).
+            tones.stop()
             audioRouter.onCallStarted(_state.value.speakerOn)
         }
         when (plan.mode) {

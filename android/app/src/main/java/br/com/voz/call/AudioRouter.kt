@@ -29,11 +29,13 @@ class AudioRouter(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val wanted = if (on) AudioDeviceInfo.TYPE_BUILTIN_SPEAKER else AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
             val device = audioManager.availableCommunicationDevices.firstOrNull { it.type == wanted }
-            if (device != null) {
-                runCatching { audioManager.setCommunicationDevice(device) }
-                    .onFailure { Log.w(TAG, "nao consegui trocar a saida: ${it.message}") }
-                return
-            }
+            // setCommunicationDevice devolve um boolean: quando ele recusa (false),
+            // antes a gente saia aqui e a saida nunca trocava. Agora cai no fallback.
+            val ok = device != null && runCatching { audioManager.setCommunicationDevice(device) }
+                .onFailure { Log.w(TAG, "nao consegui trocar a saida: ${it.message}") }
+                .getOrDefault(false)
+            if (ok) return
+            Log.w(TAG, "saida de comunicacao nao aceita, usando isSpeakerphoneOn")
         }
         @Suppress("DEPRECATION")
         audioManager.isSpeakerphoneOn = on

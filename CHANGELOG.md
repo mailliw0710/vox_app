@@ -8,6 +8,7 @@ O link `https://cuteanne.tech/baixar/voz.apk` sempre entrega a mais nova.
 
 | Versao | versionCode | Data | Resumo |
 | --- | --- | --- | --- |
+| 0.6.8 | 17 | 18/12/2026 | Viva-voz funciona tambem em quem recebe a ligacao |
 | 0.6.7 | 16 | 17/12/2026 | Atender confiavel ao ser acordado pelo push, desligar visivel, sala de grupo com senha |
 | 0.6.6 | 15 | 16/12/2026 | Chamada de tres ou mais corrigida, assinada com a chave definitiva |
 | 0.6.3 | 12 | 16/12/2026 | Todo mundo ouve quem entra por ultimo na chamada em grupo |
@@ -21,6 +22,22 @@ O link `https://cuteanne.tech/baixar/voz.apk` sempre entrega a mais nova.
 | 0.3.0 | 4 | 24/09/2026 | Chamada em grupo de ate 50 pessoas pelo LiveKit |
 | 0.2.0 | 3 | 23/09/2026 | Esqueci a senha, foto de perfil, cadastro volta para o login |
 | 0.1.1 | 2 | 23/09/2026 | Primeira versao publicada |
+
+---
+
+## 0.6.8 — Viva-voz tambem em quem recebe a ligacao
+
+### App
+
+- **Viva-voz nao pegava em quem recebia a ligacao.** Quem ligava conseguia por
+  no viva-voz, mas quem atendia nao — o som ficava preso no fone. O toque da
+  chamada recebida (um `Ringtone`) era parado por uma rotina separada no mesmo
+  instante em que o app fixava a saida de audio ao atender; essa parada roubava
+  a rota logo depois e o viva-voz nao tinha como vencer. Em quem liga o tom de
+  "chamando" ja era no canal de voz, por isso la funcionava. Agora o toque para
+  **antes** de a saida ser fixada, acabando com a disputa. De quebra, quando o
+  Android recusa a troca de saida pelo caminho novo, o app volta a usar o
+  caminho antigo em vez de ficar calado.
 
 ---
 
